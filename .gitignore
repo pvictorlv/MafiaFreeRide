@@ -1,0 +1,6 @@
+tools/
+dumps/
+extracted/
+*.pak
+*.utoc
+*.ucas
