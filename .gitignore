@@ -1,6 +1,39 @@
+# === Game content and local tooling: never published ===
 tools/
 dumps/
 extracted/
+backups/
+bridge/
+tmp_*/
 *.pak
 *.utoc
 *.ucas
+*.uasset
+*.uexp
+*.umap
+*.bin
+
+# === Build output ===
+dist/
+
+# === Per-player state written by the in-game menu (F12) ===
+mods/lua/MafiaFreeRide/config.ini
+mods/lua/MafiaFreeRide/config.ini.*
+mods/lua/MafiaFreeRide/economy/
+
+# === Python ===
+__pycache__/
+*.pyc
+
+# === Private dev workspace: Claude Code Game Studios framework and agent state ===
+# Kept on disk for the author's workflow; not part of the public mod repository.
+.claude/
+.serena/
+CLAUDE.md
+CLAUDE.local.md
+LICENSE-claude-code-game-studios.md
+project.yaml
+project.local.yaml
+production/
+studio-tests/
+docs/

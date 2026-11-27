@@ -1,0 +1,47 @@
+== /Game/Nero/Abilities/Looting/DT_DinariLootPresets.DT_DinariLootPresets (18 linhas)
+ROW	CheckpointID_16_B2C76B3747B3768C004BFC8E4CA3EB9C	CorpseDinariLootChance_12_7F8B1B124BF8FC976616E2AE24EA8097	CorpseDinariRange_10_C6D6A1924970F62D08F5898CF591E7A4	BoxDinariLootChance_15_53ED74A9457FE3B5B478EB9E40B7A600	BoxDinariRange_11_20EF7D1B4038B9AE8CCDE38DC762F986
+Default	(TagName="")	1.000000	(X=15.000000,Y=30.000000)	1.000000	(X=200.000000,Y=300.000000)
+FreeRide	(TagName="")	1.000000	(X=3.000000,Y=8.000000)	1.000000	(X=150.000000,Y=150.000000)
+HordeMode	(TagName="")	1.000000	(X=3.000000,Y=8.000000)	1.000000	(X=50.000000,Y=50.000000)
+Prologue	(TagName="Plotline.Main.ch_000_prologue")	0.000000	(X=0.000000,Y=0.000000)	0.000000	(X=0.000000,Y=0.000000)
+Vineyard	(TagName="Plotline.Main.ch_010_vineyard")	0.000000	(X=0.000000,Y=0.000000)	0.000000	(X=0.000000,Y=0.000000)
+Palio	(TagName="Plotline.Main.ch_020_palio")	0.000000	(X=0.000000,Y=0.000000)	1.000000	(X=0.000000,Y=0.000000)
+extortion	(TagName="Plotline.Main.ch_030_extortion")	1.000000	(X=18.000000,Y=24.000000)	1.000000	(X=80.000000,Y=100.000000)
+Ruins	(TagName="Plotline.Main.ch_040_ruins")	1.000000	(X=18.000000,Y=24.000000)	1.000000	(X=80.000000,Y=100.000000)
+Villa	(TagName="Plotline.Main.ch_050_villa")	1.000000	(X=26.000000,Y=34.000000)	1.000000	(X=80.000000,Y=100.000000)
+Townhall	(TagName="Plotline.Main.ch_060_townhall")	1.000000	(X=26.000000,Y=34.000000)	1.000000	(X=80.000000,Y=100.000000)
+Race	(TagName="Plotline.Main.ch_070_race")	1.000000	(X=5.000000,Y=15.000000)	1.000000	(X=80.000000,Y=100.000000)
+Tannery	(TagName="Plotline.Main.ch_080_tannery")	1.000000	(X=18.000000,Y=24.000000)	1.000000	(X=80.000000,Y=100.000000)
+strike	(TagName="Plotline.Main.ch_090_strike")	1.000000	(X=38.000000,Y=44.000000)	1.000000	(X=80.000000,Y=100.000000)
+parade	(TagName="Plotline.Main.ch_100_parade")	1.000000	(X=5.000000,Y=15.000000)	1.000000	(X=80.000000,Y=100.000000)
+Tonnara	(TagName="Plotline.Main.ch_110_tonnara")	1.000000	(X=47.000000,Y=53.000000)	1.000000	(X=80.000000,Y=100.000000)
+Opera	(TagName="Plotline.Main.ch_120_opera")	1.000000	(X=44.000000,Y=49.000000)	1.000000	(X=80.000000,Y=100.000000)
+KillCaptains	(TagName="Plotline.Main.ch_130_killcaptains")	1.000000	(X=58.000000,Y=63.000000)	1.000000	(X=80.000000,Y=100.000000)
+Showdown	(TagName="Plotline.Main.ch_140_showdown")	1.000000	(X=24.000000,Y=30.000000)	1.000000	(X=80.000000,Y=100.000000)
+== /Game/Nero/Challenges/Rewards/DT_ChallengeRewards_CarRaces.DT_ChallengeRewards_CarRaces (19 linhas)
+ROW	ChallengeID_16_AEAF17FF4968E3566AF45DACE7CFA797	BronzeThreshold_17_684F801146C71334B4157AA73D4FC033	BronzeReward_5_578ADF1F498956A14939C7970B38E685	SilverThreshold_18_4637053E4B88EACD047B28BA098C61AF	SilverReward_9_400D4EEF489312740FE96393859C071C	GoldThreshold_19_03D759F946AE6BF05DF39FB1FD35D8C5	GoldReward_13_25D3B6314F6ADB6081A03886ECDD3131
+CarLapRaceA	(TagName="Challenges.FreeRide.Race.Car.FreeRideLapRace_A")	1	500	2	1000	3	1500
+CarLapRaceB	(TagName="Challenges.FreeRide.Race.Car.FreeRideLapRace_B")	1	500	2	1000	3	1500
+CarLapRaceC	(TagName="Challenges.FreeRide.Race.Car.FreeRideLapRace_C")	1	500	2	1000	3	1500
+CarSprintRaceA	(TagName="Challenges.FreeRide.Race.Car.FreeRideSprintRace_A")	1	500	2	1000	3	1500
+CarSprintRaceB	(TagName="Challenges.FreeRide.Race.Car.FreeRideSprintRace_B")	1	500	2	1000	3	1500
+CarSprintRaceC	(TagName="Challenges.FreeRide.Race.Car.FreeRideSprintRace_C")	1	500	2	1000	3	1500
+CarTimeTrialA	(TagName="Challenges.FreeRide.Race.Car.FreeRideTimeTrial_A")	18	500	29	1000	38	1500
+CarTimeTrialB	(TagName="Challenges.FreeRide.Race.Car.FreeRideTimeTrial_B")	8	500	14	1000	20	1500
+CarTimeTrialC	(TagName="Challenges.FreeRide.Race.Car.FreeRideTimeTrial_C")	6	500	22	1000	34	1500
+CarTimeTrialFreeA	(TagName="Challenges.FreeRide.Race.Car.FreeRideTimeTrialFree_A")	80	500	120	1000	140	1500
+CarTimeTrialFreeB	(TagName="Challenges.FreeRide.Race.Car.FreeRideTimeTrialFree_B")	10	500	60	1000	90	1500
+CarTimeTrialFreeC	(TagName="Challenges.FreeRide.Race.Car.FreeRideTimeTrialFree_C")	50	500	80	1000	92	1500
+DLC1_Race_Car_Lap_A	(TagName="Challenges.DLC1.Race.Car.Lap.A")	1	500	2	1000	3	1500
+DLC1_Race_Car_Lap_B	(TagName="Challenges.DLC1.Race.Car.Lap.B")	1	500	2	1000	3	1500
+DLC1_Race_Car_Sprint_A	(TagName="Challenges.DLC1.Race.Car.Sprint.A")	1	500	2	1000	3	1500
+DLC1_Race_Car_Sprint_B	(TagName="Challenges.DLC1.Race.Car.Sprint.B")	1	500	2	1000	3	1500
+DLC1_Race_Car_TimeTrial_A	(TagName="Challenges.DLC1.Race.Car.TimeTrial.A")	18	500	29	1000	38	1500
+DLC1_Race_Car_TimeTrialFree_A	(TagName="Challenges.DLC1.Race.Car.TimeTrialFree.A")	80	500	120	1000	140	1500
+DLC1_Race_Car_TimeTrialFree_B	(TagName="Challenges.DLC1.Race.Car.TimeTrialFree.B")	80	500	120	1000	140	1500
+== /Game/Nero/Core/Game/BP_Fence/DT_ConsumablesUnlockFence.DT_ConsumablesUnlockFence (4 linhas)
+ROW	CheckpointID_11_D74721DA4FA469D5BA3EC8903F723463	Bandages_6_FFDD87274C8A6187380AE1B5CD1813CE	Grenades_10_CA53EA764E622516FB35638EADD75EE9	Coins_12_CAC1B484440D6E758D20038DEB068320	Whetstones_9_5ED286D14C114DCD50392BA0BDABDC7A	Ammo_15_3C94A62F499A4D3EEB585F8B858D1D63
+Vineyard	(TagName="Plotline.Main.ch_010_vineyard")	True	False	False	False	False
+Palio	(TagName="Plotline.Main.ch_020_palio")	True	False	False	True	False
+extortion	(TagName="Plotline.Main.ch_030_extortion")	True	False	True	True	True
+Ruins	(TagName="Plotline.Main.ch_040_ruins")	True	True	True	True	True

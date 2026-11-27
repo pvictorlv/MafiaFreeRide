@@ -1,0 +1,7 @@
+# LF in the repository and in checkouts, so the bundle check in CI (Linux) compares the same bytes
+# the author generates on Windows. UE4SS and PowerShell read LF fine.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.zip binary
+*.png binary
+*.jpg binary

@@ -1,0 +1,36 @@
+# Checagens que não precisam do jogo: o Lua que vai para o jogador compila, e o bundle
+# MafiaFreeRide está em dia com os mods de origem. O teste de verdade continua sendo jogar
+# (CLAUDE.md, regra 4); isto só pega erro de sintaxe e bundle esquecido antes do release.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lua 5.4 (the version UE4SS embeds)
+        run: sudo apt-get update && sudo apt-get install -y lua5.4
+
+      - name: Parse-check shipped Lua
+        run: |
+          status=0
+          for f in mods/lua/*/Scripts/*.lua; do
+            luac5.4 -p "$f" || status=1
+          done
+          exit $status
+
+      - name: Bundle is in sync with its source mods
+        shell: pwsh
+        run: |
+          ./scripts/build-freeride.ps1 | Out-Null
+          git diff --exit-code -- mods/lua/MafiaFreeRide
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error 'mods/lua/MafiaFreeRide is stale: run scripts/build-freeride.ps1 and commit the result'
+          }

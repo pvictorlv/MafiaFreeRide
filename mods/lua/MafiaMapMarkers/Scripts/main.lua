@@ -1,0 +1,943 @@
+-- MafiaMapMarkers: marcadores das lojas do MafiaEconomy no mapa NATIVO do jogo.
+--
+-- O MafiaEconomy desenha os marcadores só no HUD (screen space). Este módulo injeta
+-- UMapIconData no cache do mapa de pausa (UPauseMenuMapTabController.MapIconsCache),
+-- que é o array que o mapa nativo usa ao abrir. Não passa por missão, save, fast travel
+-- nem progressão: só dados de UI.
+--
+-- Coordenadas: o cache guarda XPosition/YPosition no espaço do mapa (não é o mundo).
+-- O módulo calibra uma transformação afim mundo->mapa com pares (posição do ícone do
+-- jogo já calculada no mapa, posição de mundo do ator de fast travel correspondente),
+-- lidos por UWorldPartitionBlueprintLibrary:GetActorDescs (rótulo + bounds) e pelos
+-- próprios ícones do cache (GetIconIDStr). Enquanto não há calibração (o mapa ainda não
+-- foi aberto nesta sessão), usa CONFIG.FALLBACK_AFFINE, uma aproximação documentada.
+--
+-- O mapa só calcula X/Y dos ícones quando é aberto. Por isso:
+--   * no carregamento do mundo, injeta com a transformação de fallback (aproximada);
+--   * no OnMapInitialized (hook nativo pós), pede calibração e reinjeta no data model;
+--   * a partir daí os ícones ficam exatos nas próximas aberturas do mapa.
+--
+-- API _G.MafiaMapMarkers: State, Config, Status(), Refresh(), Calibrate(), Test(), Dump().
+-- Menu F12 (seção [map_markers]): enabled, markers (mostrar no mapa).
+-- Log: [MafiaMapMarkers]. Seguro para recarga por dofile (adota ícones já injetados).
+
+local UEHelpers = require("UEHelpers")
+
+local CONFIG = {
+    MODULE_ID = "map_markers",
+    ENABLED = true,
+    MARKERS = true,                 -- opção do menu: desenhar (ou esconder) os ícones
+
+    TICK_MS = 2000,                 -- tick leve; não faz varredura por frame
+    -- Busca do controller: UMA no load e, se falhar, UMA tentativa atrasada única (abaixo).
+    -- O caminho normal é o NotifyOnNewObject; nada de FindAllOf no tick.
+    FIND_RETRY_MS = 10000,
+
+    MARKER_KEY = "MafiaMapMarkers", -- gravado em AdditionalInfo para achar os nossos
+    MARKER_PREFIX = "MaMa_",        -- prefixo do ID
+    ICON_CATEGORY = 4,              -- EMapIconCategory.Location (ícones de serviço/local)
+    ICON_ZINDEX = 20,
+
+    -- Calibração: casa os ícones de local do mapa (X/Y que o jogo calculou) com os
+    -- atores de fast travel do mundo (3 variantes por local: char/horse/vehicle).
+    -- Não usa nomes nem TMap: agrupa os atores por proximidade e alinha por ICP.
+    DUMMY_CLASS_PATH = "/Game/Nero/Plotline/FreeRide/fr_010/BP_FastTravelDummy.BP_FastTravelDummy_C",
+    CLUSTER_RADIUS = 3000,          -- cm; variantes do mesmo local ficam a poucos metros
+    CALIB_MIN_PAIRS = 5,
+    CALIB_MIN_INLIERS = 6,          -- pares com erro individual <= CALIB_INLIER_ERR
+    CALIB_INLIER_ERR = 80,
+    CALIB_MAX_RESIDUAL = 50,        -- unidades do mapa (~40 m com 0,85 m/unidade)
+    MATCH_RADIUS_START = 500,       -- raio inicial de casamento (unidades do mapa)
+    MATCH_RADIUS_MIN = 120,
+    -- Âncoras conhecidas (praça de San Celeste e porto), só para validar o resultado.
+    CHECK_ANCHORS = true,
+    ANCHOR_TOLERANCE = 300,
+    ANCHORS = {
+        { world = { X = -3989, Y = -55530, Z = 15910 }, map = { X = 3972.7, Y = 4872.7 } },
+        { world = { X = -52449, Y = 150608, Z = 179 }, map = { X = 3541.9, Y = 7317.7 } },
+    },
+
+    -- mapa: mapX = A*worldX + B*worldY + C ; mapY = D*worldX + E*worldY + F
+    -- Derivada de dois pontos aproximados (praça de San Celeste e porto), só até a
+    -- primeira calibração automática. Ver notes/map-markers.md.
+    FALLBACK_AFFINE = { A = 0.011706, B = 0.000654, C = 4055.72,
+                        D = -0.000654, E = 0.011706, F = 5520.14 },
+    USE_FALLBACK = true,
+
+    -- Aparência
+    SHOP_TITLES = {
+        dealer = "Concessionária Celeste",
+        workshop = "Oficina e posto",
+        fence_pasquali = "Desmanche do Pasquali",   -- id real do MafiaEconomy
+        fence_valley = "Desmanche do vale",
+        fence_port = "Receptador do porto",
+    },
+    SHOP_DESCRIPTIONS = {
+        dealer = "Compre carros",
+        workshop = "Reparo, combustível e pintura",
+        fence_pasquali = "Venda carros roubados; o Fence inspeciona e paga.",
+        fence_valley = "Venda carros roubados",
+        fence_port = "Venda carros roubados",
+    },
+}
+
+local TAG = "[MafiaMapMarkers] "
+local function log(msg) print(TAG .. tostring(msg) .. "\n") end
+
+local function valid(o)
+    if o == nil or type(o) ~= "userdata" then return false end
+    local ok, r = pcall(function() return o:IsValid() end)
+    return ok and r == true
+end
+
+local function try(label, fn, ...)
+    local ok, a, b = pcall(fn, ...)
+    if not ok then log("ERRO em " .. label .. ": " .. tostring(a)); return nil end
+    return a, b
+end
+
+local function addrOf(o)
+    if not valid(o) then return nil end
+    local ok, a = pcall(function() return o:GetAddress() end)
+    if ok and a and a ~= 0 then return a end
+    return nil
+end
+
+local function nameOf(o)
+    if not valid(o) then return nil end
+    local ok, n = pcall(function() return o:GetFName():ToString() end)
+    return ok and n or nil
+end
+
+local function getWorld()
+    local w = UEHelpers.GetWorld()
+    if valid(w) then return w end
+    return nil
+end
+local function getPC()
+    local pc = UEHelpers.GetPlayerController()
+    if valid(pc) then return pc end
+    return nil
+end
+local function getPlayer()
+    local p = UEHelpers.GetPlayer()
+    if valid(p) then return p end
+    return nil
+end
+local function gamePaused()
+    local gs, w = UEHelpers.GetGameplayStatics(), getWorld()
+    if not (valid(gs) and w) then return false end
+    local ok, paused = pcall(function() return gs:IsGamePaused(w) end)
+    return ok and paused == true
+end
+
+-- Classes /Script: vivem o processo inteiro, cache permanente.
+_G.MAFIAMAP_CLASSES = rawget(_G, "MAFIAMAP_CLASSES") or {}
+local CLASSES = _G.MAFIAMAP_CLASSES
+local function nativeClass(path)
+    local c = CLASSES[path]
+    if valid(c) then return c end
+    if c == false then return nil end
+    local ok, found = pcall(StaticFindObject, path)
+    if ok and valid(found) then CLASSES[path] = found; return found end
+    CLASSES[path] = false
+    log("classe não encontrada: " .. path)
+    return nil
+end
+
+---------------------------------------------------------------------------
+-- Estado preservado na recarga por dofile
+---------------------------------------------------------------------------
+local S = rawget(_G, "MAFIAMAP_S")
+if type(S) ~= "table" then
+    S = {
+        enabled = CONFIG.ENABLED,
+        markers = CONFIG.MARKERS,
+        ctrl = nil, ctrlAddr = nil, ctrlWorld = nil,
+        dataModel = nil, dmAddr = nil,
+        affine = nil, pairs = {}, calibTried = false, calibResidual = nil,
+        nextCalibAt = nil, nextHookAt = nil, iconSig = {},
+        lastWorld = nil,
+        status = "iniciando",
+    }
+    _G.MAFIAMAP_S = S
+end
+S.enabled = (S.enabled ~= false)
+S.markers = (S.markers ~= false)
+if type(S.iconSig) ~= "table" then S.iconSig = {} end
+if type(S.pairs) ~= "table" then S.pairs = {} end
+
+-- config.ini é a fonte da verdade: o F12 grava [map_markers] e o reinício do jogo precisa
+-- reler. O MFR é criado pelo MafiaFreeRide ANTES dos módulos (ordem de carga).
+do
+    local bus = rawget(_G, "MFR")
+    if type(bus) == "table" and type(bus.getSetting) == "function" then
+        local okE, vE = pcall(bus.getSetting, CONFIG.MODULE_ID, "enabled", true)
+        if okE and type(vE) == "boolean" then S.enabled = vE end
+        local okM, vM = pcall(bus.getSetting, CONFIG.MODULE_ID, "markers", true)
+        if okM and type(vM) == "boolean" then S.markers = vM end
+    end
+end
+CONFIG.MARKERS = S.markers
+
+-- Recarga por dofile: os ícones já injetados são adotados por AdditionalInfo, mas a
+-- assinatura pode ser de um código anterior; zerar força reaplicar TODOS no próximo tick.
+S.iconSig = {}
+
+---------------------------------------------------------------------------
+-- TArray: Append/Remove. UE4SS expõe índice, # e Empty; Add não é documentado,
+-- então tentamos Add e, se não existir, atribuição no índice seguinte.
+---------------------------------------------------------------------------
+local function arrayAppend(arr, value)
+    if arr == nil then return false end
+    local okAdd, hasAdd = pcall(function() return arr.Add end)
+    if okAdd and type(hasAdd) == "function" then
+        local ok = pcall(function() arr:Add(value) end)
+        if ok then return true end
+    end
+    local n = 0
+    pcall(function() n = #arr end)
+    local ok = pcall(function() arr[n + 1] = value end)
+    if not ok then return false end
+    local n2 = 0
+    pcall(function() n2 = #arr end)
+    return n2 == n + 1
+end
+
+local function arrayLen(arr)
+    if arr == nil then return 0 end
+    local n = 0
+    pcall(function() n = #arr end)
+    return n
+end
+
+local function isOurIcon(icon)
+    if not valid(icon) then return false end
+    local ok, a = pcall(function() return icon.AdditionalInfo end)
+    if not ok or a == nil then return false end
+    local ok2, s = pcall(function() return a:ToString() end)
+    return ok2 and type(s) == "string" and s:sub(1, #CONFIG.MARKER_KEY) == CONFIG.MARKER_KEY
+end
+
+local function markerFor(shopId)
+    return CONFIG.MARKER_KEY .. ":" .. tostring(shopId)
+end
+
+local function findOurIcon(arr, shopId)
+    local want = markerFor(shopId)
+    local n = arrayLen(arr)
+    for i = 1, n do
+        local e = arr[i]
+        if isOurIcon(e) then
+            local ok, a = pcall(function() return e.AdditionalInfo end)
+            local ok2, s = pcall(function() return a:ToString() end)
+            if ok2 and s == want then return e, i end
+        end
+    end
+end
+
+local function findIconById(arr, id)
+    local n = arrayLen(arr)
+    for i = 1, n do
+        local e = arr[i]
+        if valid(e) then
+            local ok, s = pcall(function() return e:GetIconIDStr() end)
+            if ok and s and s:ToString() == id then return e, i end
+        end
+    end
+end
+
+---------------------------------------------------------------------------
+-- Calibração mundo -> mapa
+---------------------------------------------------------------------------
+-- Agrupa pontos de mundo próximos (variantes char/horse/vehicle de cada local).
+local function clusterPositions(points, radius)
+    local clusters = {}
+    for _, p in ipairs(points) do
+        local best, bestD = nil, radius
+        for _, c in ipairs(clusters) do
+            local dx, dy = p.X - c.X, p.Y - c.Y
+            local d = math.sqrt(dx * dx + dy * dy)
+            if d <= bestD then best, bestD = c, d end
+        end
+        if best then
+            best.n = best.n + 1
+            best.X = best.X + (p.X - best.X) / best.n
+            best.Y = best.Y + (p.Y - best.Y) / best.n
+            best.Z = best.Z + (p.Z - best.Z) / best.n
+        else
+            clusters[#clusters + 1] = { X = p.X, Y = p.Y, Z = p.Z, n = 1 }
+        end
+    end
+    return clusters
+end
+
+-- Posições dos atores de fast travel, por GetAllActorsOfClass (iteração segura da
+-- engine). A classe /Game é carregada na hora e NÃO é guardada (regra do GC).
+local function readDummyClusters()
+    local okL, cls = pcall(LoadAsset, CONFIG.DUMMY_CLASS_PATH)
+    if not okL or not valid(cls) then return nil, "classe do dummy não carregou" end
+    local gs, w = UEHelpers.GetGameplayStatics(), getWorld()
+    if not (valid(gs) and w) then return nil, "sem mundo" end
+    local arr = {}
+    local okG, err = pcall(function() gs:GetAllActorsOfClass(w, cls, arr) end)
+    if not okG then return nil, "GetAllActorsOfClass: " .. tostring(err) end
+    local pts = {}
+    for i = 1, arrayLen(arr) do
+        local a = arr[i]
+        -- Get*Of/out params devolvem RemoteUnrealParam; desembrulha antes de valid().
+        if type(a) == "userdata" and a.get then pcall(function() a = a:get() end) end
+        if valid(a) then
+            local ok, loc = pcall(function() return a:K2_GetActorLocation() end)
+            if ok and loc and type(loc.X) == "number" then
+                pts[#pts + 1] = { X = loc.X, Y = loc.Y, Z = loc.Z }
+            end
+        end
+    end
+    return clusterPositions(pts, CONFIG.CLUSTER_RADIUS)
+end
+
+-- Ícones de local do próprio jogo já posicionados no mapa. Prefere categoria 4
+-- (marcador do ponto de fast travel); os de nome (6/7/8) podem estar deslocados do
+-- ponto real e só entram se não houver categoria 4 suficiente.
+local function gatherIconMapPoints(cache)
+    local c4, named = {}, {}
+    for i = 1, arrayLen(cache) do
+        local e = cache[i]
+        if valid(e) and not isOurIcon(e) then
+            local cat, mx, my = nil, 0, 0
+            pcall(function() cat = e.IconCategory end)
+            pcall(function() mx, my = e.XPosition, e.YPosition end)
+            if (cat == 4 or cat == 6 or cat == 7 or cat == 8)
+                and type(mx) == "number" and type(my) == "number" and (mx ~= 0 or my ~= 0) then
+                local id = nil
+                pcall(function()
+                    local s = e:GetIconIDStr()
+                    if s then id = s:ToString() end
+                end)
+                if id and id ~= "" then
+                    local p = { id = id, X = mx, Y = my }
+                    if cat == 4 then c4[#c4 + 1] = p else named[#named + 1] = p end
+                end
+            end
+        end
+    end
+    if #c4 >= CONFIG.CALIB_MIN_PAIRS then return c4 end
+    for _, p in ipairs(named) do c4[#c4 + 1] = p end
+    return c4
+end
+
+-- Mínimos quadrados para mapX = A*x + B*y + C (idem para Y).
+local function solve3(m, v)
+    local a = {}
+    for i = 1, 3 do a[i] = { m[i][1], m[i][2], m[i][3], v[i] } end
+    for col = 1, 3 do
+        local piv = col
+        for r = col + 1, 3 do
+            if math.abs(a[r][col]) > math.abs(a[piv][col]) then piv = r end
+        end
+        if math.abs(a[piv][col]) < 1e-12 then return nil end
+        if piv ~= col then a[col], a[piv] = a[piv], a[col] end
+        local d = a[col][col]
+        for c = col, 4 do a[col][c] = a[col][c] / d end
+        for r = 1, 3 do
+            if r ~= col then
+                local f = a[r][col]
+                if f ~= 0 then
+                    for c = col, 4 do a[r][c] = a[r][c] - f * a[col][c] end
+                end
+            end
+        end
+    end
+    return { a[1][4], a[2][4], a[3][4] }
+end
+
+local function fitAffine(pairs)
+    if #pairs < 3 then return nil, "pares insuficientes" end
+    local m = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } }
+    local vx, vy = { 0, 0, 0 }, { 0, 0, 0 }
+    for _, p in ipairs(pairs) do
+        local x, y, mx, my = p.world.X, p.world.Y, p.map.X, p.map.Y
+        local basis = { x, y, 1 }
+        for i = 1, 3 do
+            for j = 1, 3 do m[i][j] = m[i][j] + basis[i] * basis[j] end
+            vx[i] = vx[i] + basis[i] * mx
+            vy[i] = vy[i] + basis[i] * my
+        end
+    end
+    local cx = solve3(m, vx)
+    local cy = solve3(m, vy)
+    if not cx or not cy then return nil, "sistema singular" end
+    local function predict(loc)
+        return {
+            X = cx[1] * loc.X + cx[2] * loc.Y + cx[3],
+            Y = cy[1] * loc.X + cy[2] * loc.Y + cy[3],
+        }
+    end
+    local function residual(ps)
+        local sum, n = 0, 0
+        for _, p in ipairs(ps) do
+            local q = predict(p.world)
+            local dx, dy = q.X - p.map.X, q.Y - p.map.Y
+            sum = sum + dx * dx + dy * dy
+            n = n + 1
+        end
+        return n > 0 and math.sqrt(sum / n) or 1e9
+    end
+    local res = residual(pairs)
+    -- remove o pior par e refaz, se ainda sobrarem >= 3
+    if res > CONFIG.CALIB_MAX_RESIDUAL and #pairs > 3 then
+        local worst, wi = -1, nil
+        for i, p in ipairs(pairs) do
+            local q = predict(p.world)
+            local d = (q.X - p.map.X) ^ 2 + (q.Y - p.map.Y) ^ 2
+            if d > worst then worst, wi = d, i end
+        end
+        if wi then
+            local ps = {}
+            for i, p in ipairs(pairs) do if i ~= wi then ps[#ps + 1] = p end end
+            return fitAffine(ps)
+        end
+    end
+    return { A = cx[1], B = cx[2], C = cx[3], D = cy[1], E = cy[2], F = cy[3] }, nil, res, #pairs
+end
+
+local function project(loc, aff)
+    aff = aff or S.affine or CONFIG.FALLBACK_AFFINE
+    if not aff then return nil end
+    return {
+        X = aff.A * loc.X + aff.B * loc.Y + aff.C,
+        Y = aff.D * loc.X + aff.E * loc.Y + aff.F,
+    }
+end
+
+-- Alinha os clusters de mundo com os ícones de local do mapa por ICP (sem nomes):
+-- começa no fallback, casa cada ícone com o cluster mais próximo na projeção atual,
+-- refaz os mínimos quadrados e repete, reduzindo o raio de casamento.
+local function icpCalibrate(clusters, icons)
+    if #clusters < CONFIG.CALIB_MIN_PAIRS or #icons < CONFIG.CALIB_MIN_PAIRS then
+        return nil, "poucos pontos"
+    end
+    local aff = S.affine or CONFIG.FALLBACK_AFFINE
+    local radius = CONFIG.MATCH_RADIUS_START
+    local bestAff, bestRes, bestPairs = nil, nil, nil
+    for _ = 1, 8 do
+        local pairs = {}
+        for _, icon in ipairs(icons) do
+            local bestC, bestD = nil, radius
+            for _, c in ipairs(clusters) do
+                local q = project(c, aff)
+                local dx, dy = q.X - icon.X, q.Y - icon.Y
+                local d = math.sqrt(dx * dx + dy * dy)
+                if d < bestD then bestC, bestD = c, d end
+            end
+            if bestC then
+                pairs[#pairs + 1] = { world = bestC, map = { X = icon.X, Y = icon.Y },
+                                      dist = bestD, id = icon.id }
+            end
+        end
+        if #pairs < CONFIG.CALIB_MIN_PAIRS then break end
+        local a2, err, res, used = fitAffine(pairs)
+        if not a2 then break end
+        bestAff, bestRes, bestPairs = a2, res, pairs
+        aff = a2
+        radius = math.max(CONFIG.MATCH_RADIUS_MIN, radius * 0.7)
+    end
+    return bestAff, bestRes, bestPairs
+end
+
+local function calibrate(force)
+    if not force and S.affine then return true end
+    if not force and S.calibTried then return false end
+    local ctrl = S.ctrl
+    if not valid(ctrl) then S.status = "sem controller do mapa"; return false end
+    local cache = nil
+    pcall(function() cache = ctrl.MapIconsCache end)
+    if cache == nil then S.status = "sem MapIconsCache"; return false end
+
+    -- O mapa zera X/Y até ser aberto; sem posições não há o que alinhar.
+    local icons = gatherIconMapPoints(cache)
+    if #icons < CONFIG.CALIB_MIN_PAIRS then
+        S.status = string.format("calibração adiada: só %d ícones com posição (abra o mapa)", #icons)
+        return false
+    end
+    if not force and S.nextCalibAt and os.clock() < S.nextCalibAt then return false end
+    S.nextCalibAt = os.clock() + 15
+
+    local clusters, derr = readDummyClusters()
+    S.calibTried = true -- leitura pesada; não repetir sozinho
+    if not clusters or #clusters == 0 then
+        S.status = "calibração: " .. tostring(derr)
+        log(S.status)
+        return false
+    end
+    log(string.format("calibração: %d clusters de mundo, %d ícones de mapa", #clusters, #icons))
+    local aff, res, pairs = icpCalibrate(clusters, icons)
+    if not aff then
+        S.status = "calibração falhou: " .. tostring(res)
+        log(S.status)
+        return false
+    end
+    if res and res > CONFIG.CALIB_MAX_RESIDUAL then
+        S.status = string.format("calibração descartada: resíduo %.1f com %d pares", res, #(pairs or {}))
+        log(S.status)
+        return false
+    end
+    -- Critério conservador: exige inliers suficientes. O teste offline com as posições
+    -- da sessão 1 mostrou que um casamento errado ainda produz resíduo baixo.
+    local inliers = 0
+    for _, p in ipairs(pairs or {}) do
+        local q = project(p.world, aff)
+        local dx, dy = q.X - p.map.X, q.Y - p.map.Y
+        if math.sqrt(dx * dx + dy * dy) <= CONFIG.CALIB_INLIER_ERR then inliers = inliers + 1 end
+    end
+    if inliers < CONFIG.CALIB_MIN_INLIERS then
+        S.status = string.format("calibração descartada: %d inliers (< %d)", inliers, CONFIG.CALIB_MIN_INLIERS)
+        log(S.status)
+        return false
+    end
+    if CONFIG.CHECK_ANCHORS then
+        for _, a in ipairs(CONFIG.ANCHORS or {}) do
+            local q = project(a.world, aff)
+            local dx, dy = q.X - a.map.X, q.Y - a.map.Y
+            local d = math.sqrt(dx * dx + dy * dy)
+            log(string.format("âncora (%.0f,%.0f): erro %.0f (tol %.0f)", a.world.X, a.world.Y, d, CONFIG.ANCHOR_TOLERANCE))
+            if d > CONFIG.ANCHOR_TOLERANCE then
+                S.status = string.format("calibração descartada: âncora com erro %.0f", d)
+                log(S.status)
+                return false
+            end
+        end
+    end
+    S.affine = aff
+    S.calibResidual = res
+    S.pairs = pairs or {}
+    S.status = string.format("calibrado: %d pares, resíduo %.1f", #S.pairs, res or 0)
+    log(S.status)
+    log(string.format("afim: A=%.6f B=%.6f C=%.2f D=%.6f E=%.6f F=%.2f",
+        aff.A, aff.B, aff.C, aff.D, aff.E, aff.F))
+    for i = 1, math.min(#S.pairs, 12) do
+        local p = S.pairs[i]
+        log(string.format("  par %s: mundo %.0f,%.0f -> mapa %.1f,%.1f (%.1f)",
+            tostring(p.id), p.world.X, p.world.Y, p.map.X, p.map.Y, p.dist or 0))
+    end
+    return true
+end
+
+---------------------------------------------------------------------------
+-- Criação/atualização dos ícones
+---------------------------------------------------------------------------
+local function iconClass()
+    return nativeClass("/Script/NeroUI.MapIconData")
+end
+
+local function newIcon(outer)
+    local cls = iconClass()
+    if not cls then return nil end
+    local ok, o = pcall(function() return StaticConstructObject(cls, outer, 0) end)
+    if not ok or not valid(o) then return nil end
+    return o
+end
+
+local function setIcon(icon, shop, pos, title, desc)
+    local ok, err = pcall(function()
+        icon.IconTitle = FText(title)
+        icon.IconDescription = FText(desc or "")
+        icon.AdditionalInfo = FText(markerFor(shop.id))
+        icon.XPosition = pos.X
+        icon.YPosition = pos.Y
+        icon.Rotation = 0
+        icon.bIsActive = S.enabled and S.markers
+        icon.bIsVisible = S.enabled and S.markers
+        icon.bIsOffscreen = false
+        icon.bIsMissionOnly = false
+        icon.bIsIconNew = false
+        icon.bIsPinned = false
+        icon.ZIndex = CONFIG.ICON_ZINDEX
+        icon.IconCategory = CONFIG.ICON_CATEGORY
+    end)
+    if not ok then
+        -- Antes a falha parcial ficava invisível. Loga uma vez por loja/erro (o tick roda a
+        -- cada 2 s e repetiria a mesma linha).
+        local msg = tostring(err)
+        S.iconErr = S.iconErr or {}
+        if S.iconErr[shop.id] ~= msg then
+            S.iconErr[shop.id] = msg
+            log("ERRO ao aplicar o ícone de " .. tostring(shop.id) .. ": " .. msg)
+        end
+    elseif S.iconErr and S.iconErr[shop.id] then
+        S.iconErr[shop.id] = nil
+    end
+    return ok
+end
+
+local function shopList()
+    local eco = rawget(_G, "MafiaEconomy")
+    if type(eco) ~= "table" then return nil end
+    local shops = eco.Shops
+    if type(shops) ~= "table" or #shops == 0 then return nil end
+    return shops
+end
+
+local function shopTitle(shop)
+    return CONFIG.SHOP_TITLES[shop.id] or shop.name or shop.id
+end
+local function shopDesc(shop)
+    return CONFIG.SHOP_DESCRIPTIONS[shop.id] or shop.desc or "Loja"
+end
+
+-- Garante os ícones no array (cache ou data model). Não Remove nada do jogo:
+-- se desabilitado, marca os nossos como invisíveis.
+local function ensureIcons(arr, outer)
+    if arr == nil then return 0, 0 end
+    local shops = shopList()
+    if not shops then return 0, 0 end
+    local made, updated = 0, 0
+    for _, shop in ipairs(shops) do
+        if shop.id and shop.loc then
+            local icon = findOurIcon(arr, shop.id)
+            local pos = project(shop.loc)
+            if not pos then S.status = "sem transformação"; return made, updated end
+            local title, desc = shopTitle(shop), shopDesc(shop)
+            local sig = string.format("%.1f,%.1f|%s|%s|%s|%s", pos.X, pos.Y, title, desc,
+                tostring(S.enabled), tostring(S.markers))
+            if valid(icon) then
+                if S.iconSig[shop.id] ~= sig then
+                    if setIcon(icon, shop, pos, title, desc) then
+                        S.iconSig[shop.id] = sig
+                        updated = updated + 1
+                    end
+                end
+            else
+                S.iconSig[shop.id] = nil
+                local ni = newIcon(outer or S.dataModel or S.ctrl)
+                if ni then
+                    if setIcon(ni, shop, pos, title, desc) then
+                        if arrayAppend(arr, ni) then
+                            S.iconSig[shop.id] = sig
+                            made = made + 1
+                        else
+                            -- não deu para anexar: pelo menos esconde o objeto criado
+                            pcall(function() ni.bIsActive = false; ni.bIsVisible = false end)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return made, updated
+end
+
+local function hideIcons(arr)
+    if arr == nil then return 0 end
+    S.iconSig = {}
+    local n = 0
+    for i = 1, arrayLen(arr) do
+        local e = arr[i]
+        -- Só os nossos (AdditionalInfo "MafiaMapMarkers:..."). Os ícones nativos do jogo,
+        -- inclusive "The_Fence_-_South", nunca são alterados nem escondidos.
+        if isOurIcon(e) then
+            pcall(function() e.bIsActive = false; e.bIsVisible = false end)
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function currentCache()
+    local ctrl = S.ctrl
+    if not valid(ctrl) then return nil end
+    local cache = nil
+    pcall(function() cache = ctrl.MapIconsCache end)
+    if cache == nil then return nil end
+    return cache
+end
+
+---------------------------------------------------------------------------
+-- Descoberta do controller (uma vez por mundo; nada de FindAllOf em loop)
+---------------------------------------------------------------------------
+local function worldKey()
+    local w = getWorld()
+    if not w then return nil end
+    return addrOf(w)
+end
+
+local function findControllerOnce(reason)
+    local w = getWorld()
+    if not w then
+        log("controller do mapa: sem mundo para procurar" .. (reason and (" (" .. reason .. ")") or ""))
+        return nil
+    end
+    local wk = addrOf(w)
+    if valid(S.ctrl) and S.ctrlAddr == addrOf(S.ctrl) and S.ctrlWorld == wk then return S.ctrl end
+    local ok, list = pcall(FindAllOf, "PauseMenuMapTabController")
+    if ok and type(list) == "table" then
+        for i = 1, #list do
+            local c = list[i]
+            if valid(c) then
+                S.ctrl, S.ctrlAddr, S.ctrlWorld = c, addrOf(c), wk
+                log("controller do mapa encontrado" .. (reason and (" (" .. reason .. ")") or ""))
+                return c
+            end
+        end
+    end
+    if not ok then log("FindAllOf do controller falhou: " .. tostring(list)) end
+    log("controller do mapa não encontrado" .. (reason and (" (" .. reason .. ")") or "")
+        .. "; o NotifyOnNewObject avisa quando existir")
+    return nil
+end
+
+-- Descoberta no load: uma busca pontual; se falhar, UMA tentativa atrasada única.
+-- Depois disso, só o NotifyOnNewObject. A geração invalida o callback numa recarga.
+local function searchControllerAtLoad()
+    if findControllerOnce("carga") then return end
+    local gen = _G.MAFIAMAP_GEN
+    local ok, err = pcall(ExecuteInGameThreadWithDelay, CONFIG.FIND_RETRY_MS, function()
+        if gen ~= (rawget(_G, "MAFIAMAP_GEN") or 0) then return end
+        findControllerOnce("tentativa atrasada")
+    end)
+    if not ok then log("não agendei a tentativa atrasada do controller: " .. tostring(err)) end
+end
+
+-- Novo controller a cada mundo: NotifyOnNewObject evita FindAllOf dentro do loop.
+-- Um callback de geração antiga (recarga) retorna true para se remover.
+local function registerControllerNotify()
+    local gen = rawget(_G, "MAFIAMAP_GEN") or 0
+    if rawget(_G, "MAFIAMAP_NOTIFY") == gen then return end
+    _G.MAFIAMAP_NOTIFY = gen
+    local ok = pcall(NotifyOnNewObject, "/Script/NeroUI.PauseMenuMapTabController", function(obj)
+        if gen ~= (rawget(_G, "MAFIAMAP_GEN") or 0) then return true end
+        if valid(obj) then
+            S.ctrl, S.ctrlAddr = obj, addrOf(obj)
+            S.ctrlWorld = worldKey()
+            log("controller do mapa pronto (novo objeto)")
+        end
+    end)
+    if not ok then
+        _G.MAFIAMAP_NOTIFY = nil
+        log("NotifyOnNewObject do controller falhou")
+    end
+end
+
+local function worldChanged()
+    local wk = worldKey()
+    if wk ~= S.lastWorld then
+        S.lastWorld = wk
+        S.ctrl, S.ctrlAddr, S.ctrlWorld = nil, nil, nil
+        S.dataModel, S.dmAddr = nil, nil
+        S.affine, S.pairs, S.calibTried, S.calibResidual = nil, {}, false, nil
+        S.needCalib = false
+        S.iconSig = {}
+        -- O controller da UI pode sobreviver à troca de mundo (mesmo objeto, novo mundo).
+        -- O NotifyOnNewObject só avisa de objetos NOVOS; sem esta busca pontual o módulo
+        -- ficava "aguardando o mapa" para sempre depois de um world change. É UMA busca por
+        -- troca de mundo, nunca no tick.
+        if S.enabled then findControllerOnce("mundo novo") end
+        return true
+    end
+    return false
+end
+
+---------------------------------------------------------------------------
+-- Tick
+---------------------------------------------------------------------------
+local registerMapHook -- definido abaixo; o tick tenta registrar de novo se falhou
+
+local function tick()
+    if worldChanged() then
+        if S.enabled then log("mundo novo; reinjetando marcadores") end
+    end
+    if not S.enabled then
+        local cache = currentCache()
+        if cache then hideIcons(cache) end
+        local dm = S.dataModel
+        if valid(dm) then
+            local arr = nil
+            pcall(function() arr = dm.MapIcons end)
+            if arr then hideIcons(arr) end
+        end
+        S.status = "desligado"
+        return
+    end
+    if not getPlayer() then S.status = "sem jogador"; return end
+    if gamePaused() then S.status = "jogo pausado"; return end
+
+    -- Caminho normal: NotifyOnNewObject. A busca foi uma no load (e, se falhou, uma única
+    -- tentativa atrasada); o tick NÃO chama FindAllOf.
+    local ctrl = S.ctrl
+    if not valid(ctrl) then S.status = "aguardando o mapa carregar (NotifyOnNewObject)"; return end
+    local cache = currentCache()
+    if not cache then S.status = "sem MapIconsCache"; return end
+
+    local hook = rawget(_G, "MAFIAMAP_HOOK")
+    if not hook or hook.gen ~= _G.MAFIAMAP_GEN then
+        if not S.nextHookAt or os.clock() >= S.nextHookAt then
+            S.nextHookAt = os.clock() + 10
+            registerMapHook()
+        end
+    end
+
+    if S.needCalib then
+        S.needCalib = false
+        calibrate(false)
+    end
+    if not S.affine then
+        -- sem o mapa aberto as posições do cache são 0; a calibração só vale depois.
+        calibrate(false)
+    end
+
+    local made, updated = ensureIcons(cache, S.ctrl)
+    local dm = S.dataModel
+    if valid(dm) then
+        local arr = nil
+        pcall(function() arr = dm.MapIcons end)
+        if arr then
+            local m2, u2 = ensureIcons(arr, dm)
+            made, updated = made + m2, updated + u2
+        end
+    end
+    if not S.affine then
+        S.status = string.format("fallback aproximado; %d criados, %d atualizados (abra o mapa p/ calibrar)", made, updated)
+    else
+        S.status = string.format("%d criados, %d atualizados", made, updated)
+    end
+end
+
+---------------------------------------------------------------------------
+-- Hook nativo do mapa: quando o mapa abre, as posições são calculadas.
+-- A calibração é PESADA (GetActorDescs) -> só marca a flag; o tick faz depois.
+---------------------------------------------------------------------------
+registerMapHook = function()
+    local key = "/Script/NeroUI.PauseMenuMapTabDataModel:OnMapInitialized"
+    local prev = rawget(_G, "MAFIAMAP_HOOK")
+    if prev and prev.key == key and prev.gen == (rawget(_G, "MAFIAMAP_GEN") or 0) then
+        return -- já registrado por esta carga
+    end
+    if prev and type(prev.pre) == "function" and type(prev.post) == "function" then
+        pcall(UnregisterHook, prev.key, prev.pre, prev.post)
+    end
+    local gen = rawget(_G, "MAFIAMAP_GEN") or 0
+    local function pre() end
+    local function post(ctx)
+        if gen ~= (rawget(_G, "MAFIAMAP_GEN") or 0) then return end
+        local ok, dm = pcall(function() return ctx:get() end)
+        if not ok or not valid(dm) then return end
+        S.dataModel, S.dmAddr = dm, addrOf(dm)
+        S.needCalib = true
+    end
+    local ok, a, b = pcall(RegisterHook, key, pre, post)
+    if ok then
+        _G.MAFIAMAP_HOOK = { key = key, pre = pre, post = post, gen = gen }
+        log("hook OnMapInitialized registrado")
+    else
+        log("não consegui registrar o hook do mapa: " .. tostring(a))
+    end
+end
+
+---------------------------------------------------------------------------
+-- Recarga: cancela loop anterior, limpa hook antigo e gera nova geração
+---------------------------------------------------------------------------
+_G.MAFIAMAP_GEN = (rawget(_G, "MAFIAMAP_GEN") or 0) + 1
+
+local function setEnabled(v)
+    S.enabled = v == true
+    log(S.enabled and "ligado" or "desligado")
+    local cache = currentCache()
+    if cache then
+        if S.enabled then ensureIcons(cache, S.ctrl) else hideIcons(cache) end
+    end
+end
+
+local function setMarkers(v)
+    CONFIG.MARKERS = v == true
+    S.markers = CONFIG.MARKERS
+    local cache = currentCache()
+    if cache then
+        if S.enabled and S.markers then ensureIcons(cache, S.ctrl) else hideIcons(cache) end
+    end
+end
+
+do
+    local bus = rawget(_G, "MFR")
+    if type(bus) == "table" and type(bus.registerModule) == "function" then
+        bus.registerModule({
+            id = CONFIG.MODULE_ID,
+            name = "Marcadores no mapa",
+            isEnabled = function() return S.enabled == true end,
+            setEnabled = setEnabled,
+            options = {
+                { id = "markers", name = "Mostrar no mapa nativo", kind = "bool",
+                  get = function() return S.markers == true end,
+                  set = function(v) setMarkers(v == true) end },
+            },
+        })
+    end
+end
+
+if rawget(_G, "MAFIAMAP_loop") then pcall(CancelDelayedAction, _G.MAFIAMAP_loop) end
+local gen = _G.MAFIAMAP_GEN
+local handle
+handle = LoopInGameThreadWithDelay(CONFIG.TICK_MS, function()
+    if _G.MAFIAMAP_GEN ~= gen then
+        if handle then pcall(CancelDelayedAction, handle) end
+        return true
+    end
+    try("tick", tick)
+    return false
+end)
+_G.MAFIAMAP_loop = handle
+
+registerControllerNotify()
+registerMapHook()
+searchControllerAtLoad()
+
+_G.MafiaMapMarkers = {
+    State = S,
+    Config = CONFIG,
+    Status = function() return S.status, S.affine, S.pairs, S.calibResidual end,
+    Refresh = function() try("refresh", tick); return S.status end,
+    Calibrate = function() local ok = calibrate(true); return ok, S.status end,
+    Test = function()
+        local cache = currentCache()
+        if not cache then return false, "sem cache" end
+        local ok = calibrate(true)
+        local made, updated = ensureIcons(cache, S.ctrl)
+        return ok, S.status, made, updated
+    end,
+    Clusters = function()
+        local cl, err = readDummyClusters()
+        if not cl then return nil, err end
+        return cl, #cl
+    end,
+    -- Teste puro: roda o ICP com uma lista de ícones {id,X,Y} (não altera o estado).
+    TestICP = function(icons)
+        if type(icons) ~= "table" or #icons < CONFIG.CALIB_MIN_PAIRS then
+            return false, "ícones insuficientes"
+        end
+        local cl, err = readDummyClusters()
+        if not cl then return false, tostring(err) end
+        local aff, res, pairs = icpCalibrate(cl, icons)
+        if not aff then return false, tostring(res) end
+        return true, aff, res, pairs
+    end,
+    Dump = function()
+        local cache = currentCache()
+        if not cache then return "sem cache" end
+        local out = {}
+        for i = 1, arrayLen(cache) do
+            local e = cache[i]
+            if isOurIcon(e) then
+                local t, a, d = "?", "", ""
+                pcall(function() t = e.IconTitle:ToString() end)
+                pcall(function() a = e.AdditionalInfo:ToString() end)
+                pcall(function() d = e.IconDescription:ToString() end)
+                out[#out + 1] = string.format("%d %s x=%.1f y=%.1f | %s | desc: %s",
+                    i, t, e.XPosition, e.YPosition, tostring(a), d)
+            end
+        end
+        return table.concat(out, "\n")
+    end,
+}
+
+log("carregado (enabled=" .. tostring(S.enabled) .. ", markers=" .. tostring(S.markers) .. ")")
+if not shopList() then log("MafiaEconomy ainda não carregou; aguardando em runtime") end

@@ -3,9 +3,14 @@
 -- Ctrl+F6  dump das animações carregadas (AnimMontage/AnimSequence) para arquivo
 -- Ctrl+F7  dump das classes de atores carregados, com contagem, para arquivo
 -- Ctrl+F8  pawns e veículos num raio de 20 m, com hierarquia de classes
+-- Ctrl+F9/F10/F11  sonda de interiores (ver interiors_probe.lua)
 -- Ctrl+R   recarrega todos os mods (o UE4SS também recarrega sozinho ao salvar)
 
 local UEHelpers = require("UEHelpers")
+require("bridge")
+pcall(require, "autofreeride") -- inativo sem bridge/autofreeride.on
+pcall(require, "keepalive") -- despausa só com bridge/unfocused (scripts/focus_watch.ps1)
+pcall(require, "interiors_probe") -- Ctrl+F9/F10/F11: sonda de interiores (Data Layers)
 
 local DUMP_DIR = "E:/MafiaTOC-Modding/dumps/"
 local NEARBY_RADIUS_CM = 2000
