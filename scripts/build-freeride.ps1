@@ -1,4 +1,4 @@
-# Gera mods/lua/MafiaFreeRide copiando os módulos de gameplay para dentro dele (um estado Lua só).
+﻿# Gera mods/lua/MafiaFreeRide copiando os módulos de gameplay para dentro dele (um estado Lua só).
 # Uso: .\scripts\build-freeride.ps1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent

@@ -1,4 +1,4 @@
-# Liga um mod Lua do workspace à pasta de mods do UE4SS por junction,
+﻿# Liga um mod Lua do workspace à pasta de mods do UE4SS por junction,
 # para editar aqui e o jogo enxergar na hora.
 # Uso: .\link-mod.ps1 MafiaDevTools        (liga)
 #      .\link-mod.ps1 MafiaDevTools -Unlink (desliga, sem apagar o mod)

@@ -1,5 +1,6 @@
-# Tag v1.2.3 -> checagens do CI -> zip do MafiaFreeRide -> release em RASCUNHO no GitHub.
-# O rascunho só fica público quando o autor revisar e publicar pela página de releases.
+# Push de uma tag vX.Y.Z -> checagens do CI -> zips do MafiaFreeRide -> release publicado no GitHub.
+# Tag com sufixo (v0.2.0-beta.1) sai marcada como pre-release.
+#   git tag v0.1.0 && git push origin v0.1.0
 name: Release
 
 on:
@@ -18,12 +19,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build zip
+      - name: Build zips (full with UE4SS, and mod-only)
         shell: pwsh
         run: ./scripts/package-release.ps1 -Version ('${{ github.ref_name }}' -replace '^v', '')
 
-      - name: Create draft release
+      - name: Publish release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create '${{ github.ref_name }}' (Get-ChildItem dist/*.zip).FullName --draft --generate-notes --title "MafiaFreeRide ${{ github.ref_name }}"
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG -replace '^v', ''
+          (Get-Content .github/release-notes.md -Raw) -replace '__VERSION__', $version |
+            Set-Content -Encoding utf8NoBOM dist/notes.md
+          $zips = (Get-ChildItem dist/*.zip).FullName
+          $flags = @('--title', "MafiaFreeRide $env:TAG", '--notes-file', 'dist/notes.md', '--generate-notes')
+          if ($version -match '-') { $flags += '--prerelease' }
+          gh release create $env:TAG @zips @flags

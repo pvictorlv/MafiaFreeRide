@@ -72,10 +72,17 @@ Dumpers nativos do UE4SS ficam na GUI (aba Dumpers): objetos, `.usmap`, `.jmap`,
 
 ## Release
 
-1. `.\scripts\build-freeride.ps1` e commit do bundle.
+1. `.\scriptsuild-freeride.ps1` e commit do bundle.
 2. Testar no jogo (o teste de verdade; o CI só checa sintaxe e bundle).
-3. `git tag v0.1.0 && git push origin v0.1.0`. O workflow `Release` roda o CI, monta
-   `MafiaFreeRide-0.1.0.zip` e cria um release em **rascunho**. Revise e publique pela página de
-   Releases do GitHub.
+3. `git tag v0.1.0 && git push origin v0.1.0`. O workflow `Release` roda o CI, monta os dois zips e
+   publica o release com as instruções de `.github/release-notes.md`. Tag com sufixo
+   (`v0.2.0-beta.1`) sai como pre-release.
+   - `MafiaFreeRide-<v>-full.zip`: UE4SS v4.0.0 + assinaturas + mod. O jogador só extrai na pasta.
+   - `MafiaFreeRide-<v>-mod-only.zip`: assinaturas + mod, para quem já tem UE4SS.
 
-Para gerar o zip localmente: `.\scripts\package-release.ps1 -Version 0.1.0` (saída em `dist/`).
+O UE4SS do zip full é baixado do release oficial e conferido por SHA-256 (`scripts/package-release.ps1`).
+É o mesmo `UE4SS.dll` do build DEV usado nos testes, com uma diferença de settings aplicada no
+empacotamento: `bUseUObjectArrayCache = true`, que é o valor testado (o zip normal vem com `false`).
+Para trocar a versão do UE4SS: testar no jogo e atualizar a URL e o hash no script.
+
+Para gerar os zips localmente: `.\scripts\package-release.ps1 -Version 0.1.0` (saída em `dist/`).

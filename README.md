@@ -32,25 +32,24 @@ cars, repaint them, and watch the city react. All of it is toggled from an in-ga
 
 ## Install
 
-1. **Install UE4SS** (an experimental build; tested with v4.0.0-dev) into
-   `Mafia The Old Country\MafiaTheOldCountry\Binaries\Win64\`, so that `dwmapi.dll` and the `ue4ss\`
-   folder sit next to the game's executable.
-2. **Download `MafiaFreeRide-<version>.zip`** from [Releases](../../releases) and extract it into
-   the game folder (`...\steamapps\common\Mafia The Old Country\`), overwriting when asked.
-   The zip adds:
-   - `ue4ss\Mods\MafiaFreeRide\` — the mod;
-   - `ue4ss\UE4SS_Signatures\` and `ue4ss\MemberVariableLayout.ini` — required for UE4SS to
-     work at all on this game, which is compiled with Clang. Stock UE4SS fails with
-     `PS scan timed out` without them.
-3. Start Free Ride and press **F12**.
+1. Download **`MafiaFreeRide-<version>-full.zip`** from [Releases](../../releases).
+2. In Steam, right-click the game → **Manage** → **Browse local files**.
+3. Extract the zip into that folder, overwriting when asked.
+4. Start Free Ride and press **F12**.
+
+The full zip includes [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) v4.0.0, the exact build this was
+tested with, plus the UE4SS signatures this game needs. The game is compiled with Clang, and stock
+UE4SS fails with `PS scan timed out` without them. If you already run UE4SS and don't want your
+`UE4SS-settings.ini` and `mods.txt` overwritten, use **`-mod-only.zip`**. It adds only the mod and the
+signatures.
 
 Settings are saved to `ue4ss\Mods\MafiaFreeRide\config.ini`. You can edit that file while the game
 is closed.
 
 ### Uninstall
 
-Delete `ue4ss\Mods\MafiaFreeRide\`. To run the game without UE4SS at all, add `--disable-ue4ss` to
-the Steam launch options, or remove `dwmapi.dll`.
+Delete `ue4ss\Mods\MafiaFreeRide\` to remove only the mod. To remove everything, delete
+`MafiaTheOldCountry\Binaries\Win64\dwmapi.dll` and the `ue4ss` folder next to it.
 
 ### After a game update
 
@@ -90,11 +89,13 @@ Short version:
 .\link-mod.ps1 MafiaFreeRide           # junction the mod into the game's UE4SS Mods folder
 # edit mods/lua/<Mod>/Scripts/main.lua, then:
 .\scripts\build-freeride.ps1           # regenerate the bundle (CI fails if you forget)
-.\scripts\package-release.ps1 -Version 0.1.0   # local zip in dist/
+.\scripts\package-release.ps1 -Version 0.1.0   # both zips in dist/
 ```
 
 A release is cut by pushing a tag: `git tag v0.1.0 && git push origin v0.1.0`. CI checks that the
-Lua compiles and that the bundle is current, builds the zip and opens a **draft** GitHub release.
+Lua compiles and that the bundle is current, builds both zips (UE4SS is downloaded from its official
+release and checked by SHA-256), and publishes the GitHub release with install instructions. A tag
+with a suffix (`v0.2.0-beta.1`) is published as a pre-release.
 
 ## License
 

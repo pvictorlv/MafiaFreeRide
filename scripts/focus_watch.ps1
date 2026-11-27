@@ -1,4 +1,4 @@
-# Vigia de foco (desenvolvimento): cria bridge/unfocused enquanto a janela do jogo NÃO está em primeiro
+﻿# Vigia de foco (desenvolvimento): cria bridge/unfocused enquanto a janela do jogo NÃO está em primeiro
 # plano e apaga quando está. O módulo keepalive do MafiaDevTools despausa o jogo só com esse arquivo
 # presente, então uma pausa feita pelo jogador com o jogo em foco nunca é desfeita.
 # Uso: powershell -NoProfile -WindowStyle Hidden -File scripts\focus_watch.ps1

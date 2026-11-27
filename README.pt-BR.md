@@ -11,19 +11,19 @@ a cidade reagir. Tudo liga e desliga num menu dentro do jogo (F12).
 
 ## Instalação
 
-1. **Instale o UE4SS** (build experimental; testado com v4.0.0-dev) em
-   `Mafia The Old Country\MafiaTheOldCountry\Binaries\Win64\`: o `dwmapi.dll` e a pasta `ue4ss\`
-   ficam ao lado do executável do jogo.
-2. **Baixe `MafiaFreeRide-<versão>.zip`** em [Releases](../../releases) e extraia na pasta do jogo
-   (`...\steamapps\common\Mafia The Old Country\`), substituindo quando perguntar. O zip traz o mod e
-   as assinaturas do UE4SS para esta build. Sem elas o UE4SS não funciona neste jogo, que é
-   compilado com Clang (`PS scan timed out`).
-3. Entre no Free Ride e aperte **F12**.
+1. Baixe **`MafiaFreeRide-<versão>-full.zip`** em [Releases](../../releases).
+2. Na Steam: botão direito no jogo → **Gerenciar** → **Explorar arquivos locais**.
+3. Extraia o zip nessa pasta, substituindo quando perguntar.
+4. Entre no Free Ride e aperte **F12**.
+
+O zip full já traz o [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) v4.0.0, na mesma build em que o mod
+foi testado, e as assinaturas sem as quais ele não funciona neste jogo (compilado com Clang). Se você
+já usa UE4SS e não quer perder o seu `UE4SS-settings.ini` e o `mods.txt`, use o **`-mod-only.zip`**.
 
 As opções ficam em `ue4ss\Mods\MafiaFreeRide\config.ini`, que pode ser editado com o jogo fechado.
 
-**Desinstalar:** apague `ue4ss\Mods\MafiaFreeRide\`. Para jogar sem UE4SS, use `--disable-ue4ss` nas
-opções de inicialização da Steam ou remova o `dwmapi.dll`.
+**Desinstalar:** apague `ue4ss\Mods\MafiaFreeRide\` (só o mod), ou `MafiaTheOldCountry\Binaries\Win64\dwmapi.dll`
+e a pasta `ue4ss` ao lado (tudo).
 
 ## Teclas
 
