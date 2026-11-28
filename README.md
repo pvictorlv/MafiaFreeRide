@@ -8,6 +8,11 @@ cars, repaint them, run with a gang, and watch the city react. All of it is togg
 menu (F12). Mod text follows the game language: Portuguese when the game is in Portuguese, English
 otherwise.
 
+| | |
+|---|---|
+| ![Civilians run from a drawn gun while the native HUD shows the wanted level](media/screenshots/civilians-flee-wanted.jpg) | ![Police dispatch notice after a crime, wanted level in the native HUD](media/screenshots/police-dispatch.jpg) |
+| Civilians flee a drawn gun; wanted level in the game's own HUD | Police dispatch after a crime |
+
 > **Work in progress.** Built and tested on Steam build **24975580** (UE 5.4). A game update can
 > stop UE4SS from starting until the signatures in this repo are refreshed. See
 > [After a game update](#after-a-game-update).

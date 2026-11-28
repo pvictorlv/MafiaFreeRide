@@ -29,6 +29,11 @@ Os textos dos mods seguem o idioma do jogo: português com o jogo em português,
 | Interface | Avisos, nível de procurado e status da gangue no HUD de missão do próprio jogo |
 | Menu de mods | Menu **F12** para ligar e desligar cada módulo e mudar as opções |
 
+| | |
+|---|---|
+| ![Civis fogem da arma apontada enquanto o HUD nativo mostra o nível de procurado](media/screenshots/civilians-flee-wanted.jpg) | ![Aviso de despacho da polícia, com o nível de procurado no HUD nativo](media/screenshots/police-dispatch.jpg) |
+| Civis fogem da arma apontada; procurado no HUD do próprio jogo | Polícia despachada depois de um crime |
+
 > **Em desenvolvimento.** Feito e testado na build Steam **24975580** (UE 5.4). Um update do jogo
 > pode impedir o UE4SS de iniciar até as assinaturas deste repositório serem refeitas.
 
