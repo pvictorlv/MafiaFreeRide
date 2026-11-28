@@ -30,6 +30,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     ModuleId = "vehicle_damage",
     StartEnabled = true,
@@ -59,7 +84,7 @@ local CONFIG = {
     TrafficFireMenuId = "traffic_fire",
     -- Tag de ator do MafiaAllies (membro da gangue): tiro dele não danifica o carro do jogador.
     AllyMemberTag = "MafiaAlliesMember",
-    TrafficFireMenuName = "Fogo por batida de trânsito",
+    TrafficFireMenuName = T("Fogo por batida de trânsito", "Fire from traffic crashes"),
 
     -- Explosão nativa (escrito em H13ExplosionComponent.ExplosionData antes de Explode()).
     -- Padrão do jogo: BaseDamage 10, Radius 500, InnerRadius 1. Jogador tem 15 de vida.
@@ -1127,12 +1152,12 @@ if not rawget(_G, "MVD_TEST_MODE") then
     if b and type(b.registerModule) == "function" then
         b.registerModule({
             id = CONFIG.ModuleId,
-            name = "Dano e explosão de veículos",
+            name = T("Dano e explosão de veículos", "Vehicle damage and explosions"),
             isEnabled = function() return S.enabled == true end,
             setEnabled = setEnabled,
             options = {
                 {
-                    id = "missions", name = "Em missões", kind = "bool",
+                    id = "missions", name = T("Em missões", "During missions"), kind = "bool",
                     get = function() return CONFIG.ActiveInMissions == true end,
                     set = function(v) CONFIG.ActiveInMissions = v == true end,
                 },
@@ -1144,9 +1169,9 @@ if not rawget(_G, "MVD_TEST_MODE") then
                     set = function(v) CONFIG.TrafficCollisionFire = v == true end,
                 },
                 {
-                    id = "resistance", name = "Resistência dos carros", kind = "choice",
+                    id = "resistance", name = T("Resistência dos carros", "Car toughness"), kind = "choice",
                     values = { "baixa", "normal", "alta" },
-                    labels = { baixa = "baixa (x1,6 dano)", normal = "normal", alta = "alta (x0,5 dano)" },
+                    labels = { baixa = T("baixa (x1,6 dano)", "low (x1.6 damage)"), normal = "normal", alta = T("alta (x0,5 dano)", "high (x0.5 damage)") },
                     get = function() return CONFIG.Resistance end,
                     set = function(v)
                         if not CONFIG.ResistanceMult[v] then error("resistência inválida: " .. tostring(v)) end

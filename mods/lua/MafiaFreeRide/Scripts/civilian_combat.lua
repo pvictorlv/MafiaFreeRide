@@ -27,6 +27,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     -- Liga/desliga e as opções abaixo marcadas "(menu)" ficam no menu F12 do MafiaFreeRide
     -- (config.ini, seção civilian_combat); estes valores são só o padrão.
@@ -3391,16 +3416,16 @@ do
     if type(bus) == "table" and type(bus.registerModule) == "function" then
         bus.registerModule({
             id = CONFIG.MODULE_ID,
-            name = "Combate a civis",
+            name = T("Combate a civis", "Civilian combat"),
             isEnabled = function() return S.enabled == true end,
             setEnabled = function(v) S.enabled = v == true; applyNow() end,
             options = {
-                boolOption("missions", "Em missões", "ACTIVE_IN_MISSIONS"),
-                boolOption("runover", "Atropelamento", "RUNOVER"),
-                boolOption("threaten", "Medo da arma apontada", "THREATEN"),
-                boolOption("weapon_out", "Medo com a arma na mão", "WEAPON_OUT_THREAT"),
-                boolOption("loot", "Saque de corpos (E)", "LOOT"),
-                boolOption("toast", "Aviso na tela do saque", "TOAST"),
+                boolOption("missions", T("Em missões", "During missions"), "ACTIVE_IN_MISSIONS"),
+                boolOption("runover", T("Atropelamento", "Run over civilians"), "RUNOVER"),
+                boolOption("threaten", T("Medo da arma apontada", "Fear of an aimed gun"), "THREATEN"),
+                boolOption("weapon_out", T("Medo com a arma na mão", "Fear of a drawn gun"), "WEAPON_OUT_THREAT"),
+                boolOption("loot", T("Saque de corpos (E)", "Loot bodies (E)"), "LOOT"),
+                boolOption("toast", T("Aviso na tela do saque", "On-screen loot notice"), "TOAST"),
             },
         })
     end

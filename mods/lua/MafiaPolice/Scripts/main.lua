@@ -43,6 +43,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 -- Acesso ao mundo/jogador sem varredura de objetos. O UEHelpers original faz
 -- FindAllOf("PlayerController") a cada GetPlayer/GetWorld (crash 18:46); o MafiaFreeRide corrige a
 -- tabela, mas o módulo também roda em outros estados (ponte a..h, mod avulso). Mesmo caminho do
@@ -103,7 +128,7 @@ local CONFIG = {
     CopReportDelaySec = 0.5,
     DispatchDelaySec = 1.5,
     MaxPendingReports = 8,             -- teto da fila; a denúncia mais antiga sai
-    DispatchToast = "CENTRAL: Carabinieri a caminho",
+    DispatchToast = T("CENTRAL: Carabinieri a caminho", "DISPATCH: Carabinieri en route"),
     -- Despacho (menu F12): preset dos dois atrasos. report_delay/dispatch_delay do config.ini
     -- vencem o preset (ajuste fino sem F12).
     DispatchSpeed = "normal",
@@ -265,7 +290,7 @@ local CONFIG = {
         MinDistance = 12000,
         MaxDistance = 22000,
         AheadCos = 0.25,               -- ponto no cone à frente (dot com a direção de marcha)
-        Toast = "CERCO: bloqueio à frente",
+        Toast = T("CERCO: bloqueio à frente", "CORDON: roadblock ahead"),
     },
     -- Interrogatório proxy (nível 1): o policial mais perto de uma testemunha viva caminha até
     -- ela, encara e toca uma animação curta; o MafiaUI mostra a fala por DurationSec. Sem WISO.
@@ -276,7 +301,7 @@ local CONFIG = {
         TalkDistance = 250,            -- cm: chegou, para e encara
         DurationSec = 4,
         PanicChance = 0.5,             -- a testemunha pode entrar em pânico (MCC_API)
-        Line = "CARABINIERE: Diga o que viu.",
+        Line = T("CARABINIERE: Diga o que viu.", "CARABINIERE: Tell me what you saw."),
         AnimAssets = {
             "/Game/Nero/Anims/Script/World/Montages/SharedMontages/Stand/PoliceObstruct/AM_Male_PoliceStandObstruct01Fidget.AM_Male_PoliceStandObstruct01Fidget",
             "/Game/Nero/Anims/Script/World/Montages/SharedMontages/Special/PacePolice/AM_Male_PacePolice_Pacing_male.AM_Male_PacePolice_Pacing_male",
@@ -304,17 +329,17 @@ local CONFIG = {
     -- Fonte/cores nativas via MafiaUI quando presente; sem ele, paleta nativa abaixo e a
     -- fonte padrão do TextBlock.
     Hud = true,
-    HudTitle = "PROCURADO",
+    HudTitle = T("PROCURADO", "WANTED"),
     HudUseStars = false,                -- true = ★/☆ antigos; false = I/II/III (fonte nativa tem)
     HudLevelText = { "", "I", "II", "III" },
     HudStarOn = "\u{2605}",             -- ★ (mantido para compatibilidade; ver HudUseStars)
     HudStarOff = "\u{2606}",            -- ☆
-    HudSeen = "VISTO: Carabinieri",
-    HudPending = "DENÚNCIA: aguardando Central",
-    HudDispatched = "A CAMINHO: Carabinieri",
-    HudInvestigating = "INVESTIGANDO: Carabinieri no local",
-    HudSearching = "BUSCANDO: saia da área (%d m)",
-    HudEscaping = "ESCAPANDO: %d s",
+    HudSeen = T("VISTO: Carabinieri", "SPOTTED: Carabinieri"),
+    HudPending = T("DENÚNCIA: aguardando Central", "REPORTED: awaiting Dispatch"),
+    HudDispatched = T("A CAMINHO: Carabinieri", "EN ROUTE: Carabinieri"),
+    HudInvestigating = T("INVESTIGANDO: Carabinieri no local", "INVESTIGATING: Carabinieri on scene"),
+    HudSearching = T("BUSCANDO: saia da área (%d m)", "SEARCHING: leave the area (%d m)"),
+    HudEscaping = T("ESCAPANDO: %d s", "ESCAPING: %d s"),
     HudBlink = true,                    -- (só com HudUseStars) estrelas piscam sem ser visto
     HudPosition = { X = -60, Y = 118 }, -- a partir do canto superior direito
     HudScale = 1.0,                     -- sem ampliação: o texto no tamanho nativo
@@ -402,17 +427,18 @@ end
 local function nativeAlertText(levelText, status, level)
     local suffix
     if status == "pending" then
-        suffix = "DENÚNCIA"
+        suffix = T("DENÚNCIA", "REPORTED")
     elseif status == "dispatched" then
-        suffix = "A CAMINHO"
+        suffix = T("A CAMINHO", "EN ROUTE")
     elseif status == "escape" then
-        suffix = "ESCAPANDO"
+        suffix = T("ESCAPANDO", "ESCAPING")
     elseif status == "search" then
-        suffix = (level == 1) and "INVESTIGANDO" or "BUSCANDO"
+        suffix = (level == 1) and T("INVESTIGANDO", "INVESTIGATING") or T("BUSCANDO", "SEARCHING")
     else
-        suffix = "VISTO"
+        suffix = T("VISTO", "SPOTTED")
     end
-    local base = (levelText ~= "" and ("PROCURADO " .. levelText)) or "PROCURADO"
+    local title = T("PROCURADO", "WANTED")
+    local base = (levelText ~= "" and (title .. " " .. levelText)) or title
     return base .. " - " .. suffix
 end
 
@@ -2643,7 +2669,7 @@ local function updateBribePrompt(forceHide)
     end
     if cop then
         local cost = CONFIG.Bribe.Costs[S.level] or 50
-        if uiPrompt("Subornar (" .. cost .. " D)", CONFIG.Bribe.Key) then S.promptShown = true end
+        if uiPrompt(string.format(T("Subornar (%s D)", "Bribe (%s D)"), cost), CONFIG.Bribe.Key) then S.promptShown = true end
     elseif S.promptShown then
         S.promptShown = false
         uiPrompt(nil)
@@ -2668,7 +2694,7 @@ local function tryBribe()
         if S.level < 1 then return false end
         if S.level > CONFIG.Bribe.MaxLevel then
             log("suborno: nível 3 recusa sempre")
-            uiToast("SUBORNO: recusado", 3, "warn")
+            uiToast(T("SUBORNO: recusado", "BRIBE: refused"), 3, "warn")
             return false
         end
         if t < (S.bribeCooldownUntil or 0) then
@@ -2683,12 +2709,12 @@ local function tryBribe()
         if not alive(player) then return false end
         local have, source = moneyOf(player)
         if not have then
-            uiToast("SUBORNO: economia indisponível", 3, "warn")
+            uiToast(T("SUBORNO: economia indisponível", "BRIBE: economy unavailable"), 3, "warn")
             log("suborno: " .. tostring(source))
             return false
         end
         if have < cost then
-            uiToast("SUBORNO: Dinari insuficientes", 3, "warn")
+            uiToast(T("SUBORNO: Dinari insuficientes", "BRIBE: not enough Dinari"), 3, "warn")
             log(string.format("suborno: saldo %s < %d", tostring(have), cost))
             return false
         end
@@ -2698,20 +2724,20 @@ local function tryBribe()
             addHeat(CONFIG.Bribe.RefusalHeat, "suborno recusado")
             pcall(makeHostile, cop.char, player)
             pcall(markSeen, player:K2_GetActorLocation(), t)
-            uiToast("SUBORNO: recusado", 3, "warn")
+            uiToast(T("SUBORNO: recusado", "BRIBE: refused"), 3, "warn")
             log("suborno recusado: policial hostil, +" .. CONFIG.Bribe.RefusalHeat .. " de calor")
             return false
         end
         local paid, why = spendMoney(player, cost)
         if not paid then
-            uiToast("SUBORNO: falha no pagamento", 3, "warn")
+            uiToast(T("SUBORNO: falha no pagamento", "BRIBE: payment failed"), 3, "warn")
             log("suborno: pagamento falhou (" .. tostring(why) .. ")")
             return false
         end
         S.bribeCooldownUntil = t + CONFIG.Bribe.CooldownSec
         setLevel(0, "suborno aceito")
         S.heat = 0
-        uiToast("SUBORNO: aceito", 3, "success")
+        uiToast(T("SUBORNO: aceito", "BRIBE: accepted"), 3, "success")
         log(string.format("suborno aceito: -%d D, procurado zerado, cooldown %d s", cost, CONFIG.Bribe.CooldownSec))
         return true
     end)
@@ -2940,7 +2966,7 @@ local function tick()
             S.searchShrink = 1 - CONFIG.VehicleSwitchShrink
             S.searchR = S.searchR * S.searchShrink
             log("troca de veículo sem ser visto: raio de busca -30%")
-            uiToast("DISPISTE: busca reduzida", 3, "success")
+            uiToast(T("DISPISTE: busca reduzida", "SHAKEN OFF: search narrowed"), 3, "success")
         end
         S.playerVehicleAddr = playerVehicleAddr
         -- Escalada do nível 1: só quando um policial vê o jogador. Até lá, investigar.
@@ -3177,19 +3203,19 @@ do
     if type(bus) == "table" and type(bus.registerModule) == "function" and not _G.POLICE_TEST_MODE then
         bus.registerModule({
             id = CONFIG.ModuleId,
-            name = "Polícia (procurado)",
+            name = T("Polícia (procurado)", "Police (wanted)"),
             isEnabled = function() return S.enabled == true end,
             setEnabled = setEnabled,
             options = {
                 {
-                    id = "missions", name = "Em missões", kind = "bool",
+                    id = "missions", name = T("Em missões", "During missions"), kind = "bool",
                     get = function() return CONFIG.ActiveInMissions == true end,
                     set = function(v) CONFIG.ActiveInMissions = v == true end,
                 },
                 {
-                    id = "difficulty", name = "Dificuldade (calor dos crimes)", kind = "choice",
+                    id = "difficulty", name = T("Dificuldade (calor dos crimes)", "Difficulty (crime heat)"), kind = "choice",
                     values = { "baixa", "normal", "alta" },
-                    labels = { baixa = "baixa (x0,6)", normal = "normal (x1)", alta = "alta (x1,6)" },
+                    labels = { baixa = T("baixa (x0,6)", "low (x0.6)"), normal = "normal (x1)", alta = T("alta (x1,6)", "high (x1.6)") },
                     get = function() return CONFIG.Difficulty end,
                     set = function(v)
                         if not CONFIG.DifficultyHeat[v] then error("dificuldade inválida: " .. tostring(v)) end
@@ -3197,28 +3223,28 @@ do
                     end,
                 },
                 {
-                    id = "presence", name = "Presença (resposta)", kind = "choice",
+                    id = "presence", name = T("Presença (resposta)", "Presence (response)"), kind = "choice",
                     values = { "leve", "normal", "alta" },
-                    labels = { leve = "leve (menos policiais)", normal = "normal", alta = "alta (muitos)" },
+                    labels = { leve = T("leve (menos policiais)", "light (fewer officers)"), normal = "normal", alta = T("alta (muitos)", "heavy (many)") },
                     get = function() return CONFIG.Presence end,
                     set = function(v) applyPresence(v) end,
                 },
                 {
-                    id = "dispatch_speed", name = "Despacho (atraso)", kind = "choice",
+                    id = "dispatch_speed", name = T("Despacho (atraso)", "Dispatch (delay)"), kind = "choice",
                     values = { "rapido", "normal", "lento" },
-                    labels = { rapido = "rápido (3 s + 1 s)", normal = "normal (5 s + 1,5 s)", lento = "lento (7 s + 3 s)" },
+                    labels = { rapido = T("rápido (3 s + 1 s)", "fast (3 s + 1 s)"), normal = T("normal (5 s + 1,5 s)", "normal (5 s + 1.5 s)"), lento = T("lento (7 s + 3 s)", "slow (7 s + 3 s)") },
                     get = function() return CONFIG.DispatchSpeed end,
                     set = function(v) applyDispatchSpeed(v) end,
                 },
                 {
-                    id = "ambient", name = "Patrulhas ambientais", kind = "bool",
+                    id = "ambient", name = T("Patrulhas ambientais", "Ambient patrols"), kind = "bool",
                     get = function() return CONFIG.Ambient == true end,
                     set = function(v) CONFIG.Ambient = v == true end,
                 },
                 {
-                    id = "spawn_distance", name = "Distância de spawn", kind = "choice",
+                    id = "spawn_distance", name = T("Distância de spawn", "Spawn distance"), kind = "choice",
                     values = { "perto", "normal", "longo" },
-                    labels = { perto = "perto (x0,75)", normal = "normal (x1)", longo = "longe (x1,35)" },
+                    labels = { perto = T("perto (x0,75)", "near (x0.75)"), normal = "normal (x1)", longo = T("longe (x1,35)", "far (x1.35)") },
                     get = function() return CONFIG.SpawnDistance end,
                     set = function(v)
                         if not CONFIG.SpawnDistanceScale[v] then error("distância inválida: " .. tostring(v)) end
@@ -3226,7 +3252,7 @@ do
                     end,
                 },
                 {
-                    id = "hud", name = "Indicador na tela", kind = "bool",
+                    id = "hud", name = T("Indicador na tela", "On-screen indicator"), kind = "bool",
                     get = function() return CONFIG.Hud == true end,
                     set = function(v)
                         CONFIG.Hud = v == true

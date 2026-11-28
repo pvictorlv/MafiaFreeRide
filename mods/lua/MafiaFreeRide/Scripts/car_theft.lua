@@ -23,6 +23,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     -- Tecla de roubo/entrada. O UE4SS não consome a tecla: o jogo também a recebe.
     -- Com E (interação padrão), carros que o jogo já deixa usar são ignorados pelo mod.
@@ -172,14 +197,15 @@ local function uiToast(msg, kind)
 end
 
 -- Recusas comuns (carro rápido, carro protegido, input bloqueado) com cooldown: o E pode ser
--- apertado várias vezes e o UE4SS não consome a tecla. Sempre loga; o aviso é só feedback.
+-- apertado várias vezes e o UE4SS não consome a tecla. Sempre loga (em português); o aviso
+-- na tela segue o idioma do jogo.
 local feedbackAt = {}
-local function feedback(kind, msg, cooldownS)
+local function feedback(kind, pt, en, cooldownS)
     local t = os.time()
     if feedbackAt[kind] and t - feedbackAt[kind] < (cooldownS or 5) then return end
     feedbackAt[kind] = t
-    log(msg)
-    uiToast(msg, "warn")
+    log(pt)
+    uiToast(T(pt, en), "warn")
 end
 
 -- Mesmo conflito de E pode ser avaliado a cada 250 ms (e a tecla E chega repetida; o UE4SS não a
@@ -1277,7 +1303,7 @@ local function tickJob()
             if job.aimAssault and not CONFIG.AUTO_ENTER_AFTER_ASSAULT then
                 -- Assalto pelo E: carro liberado; o jogador aperta E na porta (entrada nativa).
                 releaseBrakes(job.vehicle)
-                uiToast("Carro livre — E para entrar")
+                uiToast(T("Carro livre — E para entrar", "Car is free — E to get in"))
                 finishJob("motorista fora; carro livre, aperte E para entrar", "released")
                 return true
             end
@@ -1301,14 +1327,14 @@ local function tickJob()
             local assaultRelease = job.aimAssault and not CONFIG.AUTO_ENTER_AFTER_ASSAULT
             if assaultRelease or not CONFIG.AUTO_TRIGGER_NATIVE_ENTRY then
                 releaseBrakes(job.vehicle)
-                uiToast("Carro livre — E para entrar")
+                uiToast(T("Carro livre — E para entrar", "Car is free — E to get in"))
                 finishJob("carro liberado; aperte E para entrar", "released")
                 return true
             end
             -- Carro sem motorista: auto-entrada só dentro da zona da porta; senão libera.
             if CONFIG.AUTO_TRIGGER_REQUIRE_DOOR_ZONE and not playerInEntryZone(job.vehicle, job.player) then
                 releaseBrakes(job.vehicle)
-                uiToast("Chegue à porta do motorista e aperte E.")
+                uiToast(T("Chegue à porta do motorista e aperte E.", "Go to the driver's door and press E."))
                 finishJob("fora da zona da porta; carro liberado, aperte E na porta", "released")
                 return true
             end
@@ -1335,7 +1361,7 @@ local function tickJob()
             -- Plano B: nunca monta o jogador à força. Se o motorista já saiu, deixa o carro
             -- destravado (motor na entrada ligado) para o E nativo quando o prompt aparecer
             -- (perto da porta do motorista); sem motorista tirado, restaura o carro.
-            uiToast("Chegue à porta do motorista e aperte E.", "info")
+            uiToast(T("Chegue à porta do motorista e aperte E.", "Go to the driver's door and press E."), "info")
             if keepForPlayer then
                 -- Não restaura nem devolve ao tráfego com o jogador perto/saqueando.
                 protectFromTraffic(job.vehicle, CONFIG.PROTECT_GRACE_SEC)
@@ -1448,13 +1474,13 @@ local function tryStartTheft(player, vehicle, d, aimMode)
             local ineligible = (not unsafe) and vehicleIneligibleReason(vehicle, missionCtx) or nil
             if unsafe or ineligible then
                 log("carro estacionado travado, não destranca: " .. tostring(unsafe or ineligible))
-                feedback("protected", "Este carro não pode ser roubado aqui.", 8)
+                feedback("protected", "Este carro não pode ser roubado aqui.", "This car can't be stolen here.", 8)
                 return
             end
             unlockVehicle(vehicle)
             log(string.format("carro estacionado destrancado: %s (entrada %s, interações %s)",
                 name(vehicle), tostring(entBlocked), tostring(miscBlocked)))
-            feedback("unlocked", "Carro destrancado. Aperte E para entrar.", 3)
+            feedback("unlocked", "Carro destrancado. Aperte E para entrar.", "Car unlocked. Press E to get in.", 3)
             return
         end
         logOnce("empty-car", "carro sem motorista: o jogo cuida da entrada/saída (nenhum job)", 10)
@@ -1473,14 +1499,14 @@ local function tryStartTheft(player, vehicle, d, aimMode)
     local unsafe = unsafeContextReason(player)
     if unsafe then
         log("não age: " .. unsafe)
-        feedback("unsafe", "Não dá para roubar agora.", 5)
+        feedback("unsafe", "Não dá para roubar agora.", "Can't steal right now.", 5)
         return
     end
     local missionContext = _G.CARTHEFT_mode ~= "always" and inMissionContext()
     local ineligible = vehicleIneligibleReason(vehicle, missionContext)
     if ineligible then
         log("não age em " .. name(vehicle) .. ": " .. ineligible)
-        feedback("protected", "Este carro não pode ser roubado aqui.", 8)
+        feedback("protected", "Este carro não pode ser roubado aqui.", "This car can't be stolen here.", 8)
         return
     end
 
@@ -1488,7 +1514,7 @@ local function tryStartTheft(player, vehicle, d, aimMode)
     local maxSpeed = aimMode and CONFIG.AIM_MAX_SPEED_CMS or CONFIG.MAX_STEAL_SPEED_CMS
     if speed > maxSpeed then
         log(string.format("carro rápido demais (%.0f cm/s)", speed))
-        feedback("fast", "Carro rápido demais para roubar.", 5)
+        feedback("fast", "Carro rápido demais para roubar.", "Car is moving too fast to steal.", 5)
         return
     end
 
@@ -1779,13 +1805,13 @@ do
     if type(bus) == "table" and type(bus.registerModule) == "function" then
         bus.registerModule({
             id = CONFIG.MODULE_ID,
-            name = "Roubo de carros",
+            name = T("Roubo de carros", "Car theft"),
             isEnabled = function() return _G.CARTHEFT_mode ~= "off" end,
             setEnabled = function(v) setMode(v and (_G.CARTHEFT_activeMode or "auto") or "off") end,
             options = {
                 {
-                    id = "mode", name = "Modo", kind = "choice", values = { "auto", "always" },
-                    labels = { auto = "auto (salvaguardas)", always = "sempre (teste)" },
+                    id = "mode", name = T("Modo", "Mode"), kind = "choice", values = { "auto", "always" },
+                    labels = { auto = T("auto (salvaguardas)", "auto (safeguards)"), always = T("sempre (teste)", "always (testing)") },
                     get = function() return _G.CARTHEFT_activeMode or "auto" end,
                     set = function(v)
                         if v ~= "auto" and v ~= "always" then error("modo inválido: " .. tostring(v)) end
@@ -1794,12 +1820,12 @@ do
                     end,
                 },
                 {
-                    id = "missions", name = "Em missões", kind = "bool",
+                    id = "missions", name = T("Em missões", "During missions"), kind = "bool",
                     get = function() return CONFIG.MISSIONS_ENABLED == true end,
                     set = function(v) CONFIG.MISSIONS_ENABLED = v == true; freeRideCache.at = -math.huge end,
                 },
                 {
-                    id = "aim_steal", name = "Arma apontada tira o motorista", kind = "bool",
+                    id = "aim_steal", name = T("Arma apontada tira o motorista", "Aiming a gun pulls the driver out"), kind = "bool",
                     get = function() return CONFIG.AIM_STEAL == true end,
                     set = function(v)
                         CONFIG.AIM_STEAL = v == true

@@ -20,6 +20,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     MODULE_ID = "economy",
     ENABLED = true,
@@ -109,7 +134,7 @@ local CATALOG = {
     { id = "EckhartSolitaire", name = "Eckhart Solitaire", base = 1500, gameCost = 1500 },
     { id = "TrautenbergRennwagen", name = "Trautenberg Rennwagen", base = 2000, gameCost = 1500 },
     { id = "DeliziaType65", name = "Delizia Type 65", base = 2500, gameCost = 2500 },
-    { id = "TrautenbergRennwagen_race", name = "Trautenberg Rennwagen (corrida)", base = 2800, gameCost = 2000 },
+    { id = "TrautenbergRennwagen_race", name = T("Trautenberg Rennwagen (corrida)", "Trautenberg Rennwagen (race)"), base = 2800, gameCost = 2000 },
 }
 -- Só para avaliar modelos fora do catálogo.
 local EXTRA_BASE = {
@@ -165,7 +190,8 @@ end
 local function fmtMoney(n)
     n = math.floor((n or 0) + 0.5)
     local s = tostring(math.abs(n))
-    local out = s:reverse():gsub("(%d%d%d)", "%1."):reverse():gsub("^%.", "")
+    local sep = T(".", ",") -- separador de milhar do idioma (1.000 / 1,000)
+    local out = s:reverse():gsub("(%d%d%d)", "%1" .. sep):reverse():gsub("^%" .. sep, "")
     return (n < 0 and "-" or "") .. out .. " D"
 end
 
@@ -624,11 +650,11 @@ end
 local function vehicleAtShop(shop, pawn)
     local v = playerVehicle(pawn)
     if not v then v = lastVehicle() end
-    if not v then return nil, "Traga um carro até aqui." end
+    if not v then return nil, T("Traga um carro até aqui.", "Bring a car over here.") end
     local ok, l = pcall(function() return v:K2_GetActorLocation() end)
-    if not ok or not l then return nil, "Carro inválido." end
+    if not ok or not l then return nil, T("Carro inválido.", "Invalid car.") end
     if dist2D(l, shop.loc) > CONFIG.VEHICLE_AT_SHOP_RADIUS_M * 100 then
-        return nil, "Seu carro está longe demais do desmanche."
+        return nil, T("Seu carro está longe demais do desmanche.", "Your car is too far from the chop shop.")
     end
     return v
 end
@@ -743,13 +769,13 @@ end
 local function fenceOffer(v)
     local modelId = vehicleModelId(v)
     if hasTag(v, "MafiaPolice") or modelId:lower():find("police", 1, true) then
-        return nil, "Carro da polícia? Nem pensar. Some daqui."
+        return nil, T("Carro da polícia? Nem pensar. Some daqui.", "A police car? Not a chance. Get lost.")
     end
     local mt = missionTagged(v)
-    if mt then return nil, "Esse carro é problema (" .. mt .. "). Não compro." end
+    if mt then return nil, string.format(T("Esse carro é problema (%s). Não compro.", "That car is trouble (%s). I'm not buying."), mt) end
     local lvl = wantedLevel()
     if lvl >= CONFIG.FENCE_REFUSE_LEVEL then
-        return nil, string.format("Você está sendo procurado (nível %d). Volte quando esfriar.", lvl)
+        return nil, string.format(T("Você está sendo procurado (nível %d). Volte quando esfriar.", "You're wanted (level %d). Come back when things cool down."), lvl)
     end
     local base = baseOf(modelId)
     local origin = vehicleOrigin(v)
@@ -1195,14 +1221,14 @@ end
 local function startSale(shop, v)
     local pawn = getPlayer()
     if not pawn then return false, "sem jogador" end
-    if S.sale then return false, "Uma venda já está em andamento." end
-    if playerVehicle(pawn) then return false, "Saia do carro primeiro." end
+    if S.sale then return false, T("Uma venda já está em andamento.", "A sale is already in progress.") end
+    if playerVehicle(pawn) then return false, T("Saia do carro primeiro.", "Get out of the car first.") end
     local last = S.fenceAt[shop.id]
     if last and os.clock() - last < CONFIG.FENCE_COOLDOWN_S then
-        return false, string.format("Já comprei um agora. Volte em %d s.",
+        return false, string.format(T("Já comprei um agora. Volte em %d s.", "I just bought one. Come back in %d s."),
             math.ceil(CONFIG.FENCE_COOLDOWN_S - (os.clock() - last)))
     end
-    if occupants(v) > 0 then return false, "Tem gente dentro do carro." end
+    if occupants(v) > 0 then return false, T("Tem gente dentro do carro.", "There's someone in the car.") end
     local offer, why, info = fenceOffer(v)
     if not offer then return false, why end
     local name = vehicleName(v)
@@ -1218,7 +1244,7 @@ local function startSale(shop, v)
         startedAt = now, deadline = now + CONFIG.INSPECT_TIMEOUT_S, minUntil = now + CONFIG.INSPECT_MIN_S,
         phase = "start", phaseAt = now, montage = nil, fidgetIndex = 0,
     }
-    showToast(string.format("Pasquale vai inspecionar: %s por %s", name, fmtMoney(offer)), 3)
+    showToast(string.format(T("Pasquale vai inspecionar: %s por %s", "Pasquale will inspect: %s for %s"), name, fmtMoney(offer)), 3)
     playInspection(S.sale)
     return true
 end
@@ -1242,7 +1268,7 @@ local function completeSale()
         local okDel = pcall(function() car.obj:K2_DestroyActor() end)
         if not okDel then
             log("falhou ao desmanchar: " .. tostring(s.name))
-            showToast("Falhou ao desmanchar o carro.", 3)
+            showToast(T("Falhou ao desmanchar o carro.", "Failed to strip the car."), 3)
         else
             addMoney(s.offer)
             S.fenceAt[s.shop.id] = os.clock()
@@ -1254,14 +1280,15 @@ local function completeSale()
                 price = s.offer, shop = s.shop.id, location = s.loc,
                 wanted = s.info.wanted, suspicious = s.info.wanted > 0,
             })
-            showToast(string.format("%s desmanchado. +%s", s.name, fmtMoney(s.offer)), 4)
+            showToast(string.format(T("%s desmanchado. +%s", "%s stripped. +%s"), s.name, fmtMoney(s.offer)), 4)
         end
     else
-        showToast("O carro sumiu. Venda cancelada.", 3)
+        showToast(T("O carro sumiu. Venda cancelada.", "The car is gone. Sale cancelled."), 3)
     end
     returnNpcAfterSale(s)
 end
 
+-- reason vai para o log (português); notify, se for texto, é o motivo mostrado na tela.
 local function cancelSale(reason, notify)
     local s = S.sale
     if not s then return end
@@ -1269,7 +1296,10 @@ local function cancelSale(reason, notify)
     if carValid(s.car) then pcall(function() s.car.obj:BlockAllPlayerInteractions(false) end) end
     returnNpcAfterSale(s)
     log("venda cancelada: " .. tostring(reason))
-    if notify then showToast("Venda cancelada: " .. tostring(reason), 3) end
+    if notify then
+        local shown = type(notify) == "string" and notify or tostring(reason)
+        showToast(string.format(T("Venda cancelada: %s", "Sale cancelled: %s"), shown), 3)
+    end
 end
 
 local function updateSale()
@@ -1318,21 +1348,21 @@ local function interactAt(shop, opts)
         if cinematicPlaying(pawn) then return false, "cinemática" end
     end
     if S.sale then
-        showToast("Pasquale está ocupado com outro carro.", 3)
+        showToast(T("Pasquale está ocupado com outro carro.", "Pasquale is busy with another car."), 3)
         return false, "venda em andamento"
     end
     if playerVehicle(pawn) then
-        showToast("Saia do carro para vender.", 3)
+        showToast(T("Saia do carro para vender.", "Get out of the car to sell it."), 3)
         return false, "no carro"
     end
     local v, why = vehicleAtShop(shop, pawn)
     if not v then
-        showToast(why or "Traga um carro até aqui.", 3)
+        showToast(why or T("Traga um carro até aqui.", "Bring a car over here."), 3)
         return false, "sem carro"
     end
     local ok, err = startSale(shop, v)
     if not ok then
-        showToast(tostring(err or "Não deu para vender."), 3)
+        showToast(tostring(err or T("Não deu para vender.", "Couldn't sell it.")), 3)
         return false, err
     end
     return true
@@ -1398,7 +1428,7 @@ local function tick()
     if veh then rememberVehicle(veh) end
 
     if S.sale then
-        if not active then cancelSale("inativo", true) else try("venda", updateSale) end
+        if not active then cancelSale("inativo", T("inativo", "inactive")) else try("venda", updateSale) end
     end
 
     -- NPC do Pasquale: só no Free Ride, sem cinemática, perto do posto.
@@ -1476,17 +1506,20 @@ do
     local bus = rawget(_G, "MFR")
     if type(bus) == "table" and type(bus.registerModule) == "function" then
         local labels = {}
-        for _, x in ipairs(CONFIG.PRICE_MULT_VALUES) do labels[x] = "x" .. tostring(x):gsub("%.", ",") end
+        for _, x in ipairs(CONFIG.PRICE_MULT_VALUES) do
+            local n = tostring(x)
+            labels[x] = "x" .. T((n:gsub("%.", ",")), n)
+        end
         bus.registerModule({
             id = CONFIG.MODULE_ID,
-            name = "Economia (desmanche)",
+            name = T("Economia (desmanche)", "Economy (chop shop)"),
             isEnabled = function() return S.enabled == true end,
             setEnabled = setEnabled,
             options = {
-                { id = "missions", name = "Em missões", kind = "bool",
+                { id = "missions", name = T("Em missões", "During missions"), kind = "bool",
                   get = function() return CONFIG.ACTIVE_IN_MISSIONS == true end,
                   set = function(v) CONFIG.ACTIVE_IN_MISSIONS = v == true end },
-                { id = "price_mult", name = "Preços", kind = "choice", values = CONFIG.PRICE_MULT_VALUES, labels = labels,
+                { id = "price_mult", name = T("Preços", "Prices"), kind = "choice", values = CONFIG.PRICE_MULT_VALUES, labels = labels,
                   get = function() return CONFIG.PRICE_MULT end,
                   set = function(v) if type(v) == "number" then CONFIG.PRICE_MULT = v end end },
             },

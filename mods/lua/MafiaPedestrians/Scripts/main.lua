@@ -34,6 +34,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local MOD = "[MafiaPedestrians] "
 local function log(msg)
     print(MOD .. tostring(msg) .. "\n")
@@ -1546,29 +1571,33 @@ do
         S.menuRegistered = true
         bus.registerModule({
             id = CONFIG.ModuleId,
-            name = "Pedestres (vida nas ruas)",
+            name = T("Pedestres (vida nas ruas)", "Pedestrians (street life)"),
             isEnabled = function() return S.enabled == true end,
             setEnabled = setEnabled,
             options = {
                 {
-                    id = "missions", name = "Em missões", kind = "bool",
+                    id = "missions", name = T("Em missões", "During missions"), kind = "bool",
                     get = function() return CONFIG.ActiveInMissions == true end,
                     set = function(v) setMissions(v) end,
                 },
                 {
-                    id = "density", name = "Densidade", kind = "choice",
+                    id = "density", name = T("Densidade", "Density"), kind = "choice",
                     values = { "baixa", "normal", "alta" },
-                    labels = { baixa = "baixa (6)", normal = "normal (12)", alta = "alta (18)" },
+                    labels = {
+                        baixa = T("baixa (6)", "low (6)"),
+                        normal = T("normal (12)", "normal (12)"),
+                        alta = T("alta (18)", "high (18)"),
+                    },
                     get = function() return CONFIG.Density end,
                     set = function(v) setDensity(v) end,
                 },
                 {
-                    id = "police", name = "Policiais nas ruas", kind = "bool",
+                    id = "police", name = T("Policiais nas ruas", "Police on the streets"), kind = "bool",
                     get = function() return CONFIG.SpawnPolice == true end,
                     set = function(v) setPolice(v) end,
                 },
                 {
-                    id = "gangsters", name = "Gangsters (bandidos)", kind = "bool",
+                    id = "gangsters", name = T("Gangsters (bandidos)", "Gangsters (bandits)"), kind = "bool",
                     get = function() return CONFIG.SpawnGangsters == true end,
                     set = function(v) setGangsters(v) end,
                 },

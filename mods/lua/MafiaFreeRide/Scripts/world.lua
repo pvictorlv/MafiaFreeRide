@@ -33,6 +33,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     MODULE_ID = "world",
     TICK_MS = 1000,               -- loop (>= 1 s)
@@ -1582,12 +1607,12 @@ do
     if type(bus) == "table" and type(bus.registerModule) == "function" then
         bus.registerModule({
             id = CONFIG.MODULE_ID,
-            name = "Tempo e clima",
+            name = T("Tempo e clima", "Time and weather"),
             isEnabled = function() return S.enabled end,
             setEnabled = setEnabled,
             options = {
                 {
-                    id = "day_minutes", name = "Duração do dia", kind = "choice", values = { 24, 48, 96 },
+                    id = "day_minutes", name = T("Duração do dia", "Day length"), kind = "choice", values = { 24, 48, 96 },
                     labels = { [24] = "24 min", [48] = "48 min", [96] = "96 min" },
                     get = function() return CONFIG.DAY_MINUTES end,
                     set = function(v)
@@ -1597,7 +1622,7 @@ do
                     end,
                 },
                 {
-                    id = "weather", name = "Clima dinâmico", kind = "bool",
+                    id = "weather", name = T("Clima dinâmico", "Dynamic weather"), kind = "bool",
                     get = function() return CONFIG.WEATHER_ENABLED end,
                     set = function(v)
                         CONFIG.WEATHER_ENABLED = v == true
@@ -1610,14 +1635,14 @@ do
                     end,
                 },
                 {
-                    id = "rain_more", name = "Chuva mais frequente", kind = "bool",
+                    id = "rain_more", name = T("Chuva mais frequente", "More frequent rain"), kind = "bool",
                     get = function() return CONFIG.RAIN_MORE end,
                     set = function(v) CONFIG.RAIN_MORE = v == true end,
                 },
                 {
-                    id = "fog_mode", name = "Neblina", kind = "choice",
+                    id = "fog_mode", name = T("Neblina", "Fog"), kind = "choice",
                     values = { "off", "leve", "normal" },
-                    labels = { off = "desligada", leve = "leve", normal = "normal" },
+                    labels = { off = T("desligada", "off"), leve = T("leve", "light"), normal = T("normal", "normal") },
                     get = function() return CONFIG.FOG_MODE end,
                     set = function(v)
                         if v ~= "off" and v ~= "leve" and v ~= "normal" then return end
@@ -1630,7 +1655,7 @@ do
                     end,
                 },
                 {
-                    id = "city_lights", name = "Luzes da cidade à noite", kind = "bool",
+                    id = "city_lights", name = T("Luzes da cidade à noite", "City lights at night"), kind = "bool",
                     get = function() return CONFIG.CITY_LIGHTS_ENABLED == true end,
                     set = function(v)
                         CONFIG.CITY_LIGHTS_ENABLED = v == true
@@ -1639,27 +1664,27 @@ do
                     end,
                 },
                 {
-                    id = "missions", name = "Em missões", kind = "bool",
+                    id = "missions", name = T("Em missões", "During missions"), kind = "bool",
                     get = function() return CONFIG.MISSIONS_ENABLED end,
                     set = function(v) CONFIG.MISSIONS_ENABLED = v == true end,
                 },
                 {
-                    id = "ground_wet", name = "Chão molhado", kind = "bool",
+                    id = "ground_wet", name = T("Chão molhado", "Wet ground"), kind = "bool",
                     get = function() return CONFIG.GROUND_WET_ENABLED end,
                     set = function(v) CONFIG.GROUND_WET_ENABLED = v == true; S.nextSegmentAt = 0 end,
                 },
                 {
-                    id = "vehicle_wet", name = "Carros molhados", kind = "bool",
+                    id = "vehicle_wet", name = T("Carros molhados", "Wet cars"), kind = "bool",
                     get = function() return CONFIG.VEHICLE_WET_ENABLED end,
                     set = function(v) CONFIG.VEHICLE_WET_ENABLED = v == true end,
                 },
                 {
-                    id = "cover", name = "Chuva sob toldos", kind = "bool",
+                    id = "cover", name = T("Chuva sob toldos", "Rain under awnings"), kind = "bool",
                     get = function() return CONFIG.COVER_ENABLED end,
                     set = function(v) CONFIG.COVER_ENABLED = v == true; S.nextSegmentAt = 0 end,
                 },
                 {
-                    id = "thunder", name = "Trovão", kind = "bool",
+                    id = "thunder", name = T("Trovão", "Thunder"), kind = "bool",
                     get = function() return CONFIG.THUNDER_ENABLED end,
                     set = function(v) CONFIG.THUNDER_ENABLED = v == true end,
                 },

@@ -27,6 +27,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     ModuleId = "jobs",
     StartEnabled = true,
@@ -611,19 +636,22 @@ local function playerVehicle()
     return nil
 end
 
+-- Recusa: o motivo em portugues vai para o log; o texto no idioma do jogo, para o toast.
+local function refuse(pt, en) return false, pt, T(pt, en) end
+
 local function canStart()
-    if not S.enabled then return false, "trabalhos desligados" end
+    if not S.enabled then return refuse("trabalhos desligados", "jobs are off") end
     local w = world()
-    if not valid(w) then return false, "sem mundo" end
-    if gamePaused() then return false, "jogo pausado" end
-    if menuOpen() then return false, "menu aberto" end
-    if inputBlocked() then return false, "input bloqueado" end
+    if not valid(w) then return refuse("sem mundo", "no world loaded") end
+    if gamePaused() then return refuse("jogo pausado", "game paused") end
+    if menuOpen() then return refuse("menu aberto", "menu open") end
+    if inputBlocked() then return refuse("input bloqueado", "input blocked") end
     local c = context()
-    if c.jobActive then return false, "termine a atividade atual" end
-    if c.mission and not CONFIG.ActiveInMissions then return false, "so no Free Ride" end
-    if S.job then return false, "ja tem um trabalho ativo (L cancela)" end
-    if gameTime() < S.cooldownUntil then return false, "espere um pouco" end
-    if rawget(_G, "CARTHEFT_job") ~= nil then return false, "termine o roubo primeiro" end
+    if c.jobActive then return refuse("termine a atividade atual", "finish the current activity first") end
+    if c.mission and not CONFIG.ActiveInMissions then return refuse("so no Free Ride", "Free Ride only") end
+    if S.job then return refuse("ja tem um trabalho ativo (L cancela)", "a job is already active (L cancels)") end
+    if gameTime() < S.cooldownUntil then return refuse("espere um pouco", "wait a moment") end
+    if rawget(_G, "CARTHEFT_job") ~= nil then return refuse("termine o roubo primeiro", "finish the theft first") end
     return true
 end
 
@@ -786,7 +814,7 @@ local function attachCargo(job)
     end
     pcall(function() prop:K2_AttachToActor(car, FName("None"), 1, 1, 1, false) end) -- KeepWorld
     job.cargo = prop
-    if job.cargoPlaceholder then toast("Carga sem visual (prop indisponivel).", "warn") end
+    if job.cargoPlaceholder then toast(T("Carga sem visual (prop indisponivel).", "Cargo has no model (prop unavailable)."), "warn") end
     log("carga anexada: " .. fullName(prop))
     return true
 end
@@ -1005,6 +1033,24 @@ local function endJobActors(job)
     job.spawner = nil
 end
 
+-- Motivos de falha sao ids em portugues (vao para o log); esta tabela traduz os que nao
+-- tem mensagem propria quando aparecem no toast "Trabalho cancelado: <motivo>".
+local FAIL_REASON_EN = {
+    ["jogador morreu"] = "player died",
+    ["saiu do Free Ride"] = "left Free Ride",
+    ["carro trocado"] = "changed cars",
+    ["cliente nao chegou"] = "the passenger never showed up",
+    ["cliente nao entrou"] = "the passenger did not get in",
+    ["spawner do cliente invalido"] = "passenger spawner invalid",
+    ["spawner de cliente indisponivel"] = "passenger spawner unavailable",
+    ["nao criou o spawner do cliente"] = "could not create the passenger spawner",
+    ["sem banco de passageiro"] = "no passenger seat",
+    ["sem carro/mundo"] = "no car or world",
+    ["sem mundo"] = "no world loaded",
+    ["a carga nao spawnou"] = "the cargo did not spawn",
+    ["erro interno"] = "internal error",
+}
+
 failJob = function(job, reason)
     if not job or S.job ~= job then return end
     S.job = nil
@@ -1012,13 +1058,14 @@ failJob = function(job, reason)
     pcall(endJobActors, job)
     hudHide()
     S.cooldownUntil = gameTime() + CONFIG.CooldownSec
+    local why = tostring(reason)
     local msg = ({
-        ["carro abandonado"] = "Voce abandonou o carro.",
-        ["carro destruido"] = "O carro foi destruido. Trabalho perdido.",
-        ["cliente morreu"] = "O cliente morreu.",
-        ["carga perdida"] = "A carga foi perdida.",
-        ["tempo esgotado"] = "Tempo esgotado.",
-    })[reason] or ("Trabalho cancelado: " .. tostring(reason))
+        ["carro abandonado"] = T("Voce abandonou o carro.", "You abandoned the car."),
+        ["carro destruido"] = T("O carro foi destruido. Trabalho perdido.", "The car was destroyed. Job lost."),
+        ["cliente morreu"] = T("O cliente morreu.", "The passenger died."),
+        ["carga perdida"] = T("A carga foi perdida.", "The cargo was lost."),
+        ["tempo esgotado"] = T("Tempo esgotado.", "Time's up."),
+    })[reason] or string.format(T("Trabalho cancelado: %s", "Job cancelled: %s"), T(why, FAIL_REASON_EN[why] or why))
     toast(msg, "warn")
 end
 
@@ -1038,9 +1085,9 @@ finishSuccess = function(job)
     S.cooldownUntil = t + CONFIG.CooldownSec
     if okPay then
         local extra = tipSpeed + tipState
-        toast(extra > 0 and string.format("+%d Dinari (gorjeta %d)", total, extra) or ("+" .. total .. " Dinari"), "money")
+        toast(extra > 0 and string.format(T("+%d Dinari (gorjeta %d)", "+%d Dinari (tip %d)"), total, extra) or ("+" .. total .. " Dinari"), "money")
     else
-        toast("Entrega concluida, mas o pagamento falhou.", "warn")
+        toast(T("Entrega concluida, mas o pagamento falhou.", "Job done, but the payment failed."), "warn")
     end
     emit("job_completed", {
         kind = job.kind, fare = total, illicit = job.illicit == true,
@@ -1077,14 +1124,14 @@ local function stepClientSpawning(job)
         failJob(job, "cliente nao chegou")
         return false
     end
-    hudShow("TAXI  ·  procurando cliente...")
+    hudShow(T("TAXI  ·  procurando cliente...", "TAXI  ·  looking for a passenger..."))
     return true
 end
 
 local function stepClientApproach(job)
     if not alive(job.client) then failJob(job, "cliente morreu"); return false end
     if gameTime() - job.phaseT < CONFIG.ClientWalkSec then
-        hudShow("TAXI  ·  cliente a caminho do carro...")
+        hudShow(T("TAXI  ·  cliente a caminho do carro...", "TAXI  ·  passenger walking to the car..."))
         return true
     end
     local seat = freePassengerSeat(job.vehicle)
@@ -1108,7 +1155,7 @@ local function stepClientSeating(job)
     if seated then
         job.phase = "driving"
         job.phaseT = gameTime()
-        toast("Cliente a bordo. Leve-o ao destino.", "info")
+        toast(T("Cliente a bordo. Leve-o ao destino.", "Passenger aboard. Take them to the destination."), "info")
         log("cliente sentado; destino " .. tostring(job.dest.name))
         return true
     end
@@ -1125,7 +1172,7 @@ local function stepClientSeating(job)
         failJob(job, "cliente nao entrou")
         return false
     end
-    hudShow("TAXI  ·  cliente entrando...")
+    hudShow(T("TAXI  ·  cliente entrando...", "TAXI  ·  passenger getting in..."))
     return true
 end
 
@@ -1149,7 +1196,7 @@ local function checkSmuggling(job)
     S.lastSmuggleAt = t
     if type(pol.SetLevel) == "function" then pcall(pol.SetLevel, math.min(3, level + 1)) end
     log(string.format("contrabando visto pela policia: procurado %d -> %d", level, math.min(3, level + 1)))
-    toast("A policia viu a carga! Nivel de procurado subiu.", "warn")
+    toast(T("A policia viu a carga! Nivel de procurado subiu.", "The police saw the cargo! Wanted level raised."), "warn")
 end
 
 ---------------------------------------------------------------------------
@@ -1160,11 +1207,14 @@ local function jobLine(job)
     local d = dist3(pos, job.dest)
     local prefix
     if job.kind == "taxi" then prefix = "TAXI"
-    elseif job.kind == "delivery" then prefix = "ENTREGA"
-    elseif job.illicit then prefix = "CARGA (CONTRABANDO)"
-    else prefix = "CARGA" end
+    elseif job.kind == "delivery" then prefix = T("ENTREGA", "DELIVERY")
+    elseif job.illicit then prefix = T("CARGA (CONTRABANDO)", "CARGO (CONTRABAND)")
+    else prefix = T("CARGA", "CARGO") end
     local s = string.format("%s  ·  %.0f m", prefix, d / 100)
-    if job.dest.name and job.dest.name ~= "ponto de rua" then s = s .. "  ·  " .. job.dest.name end
+    -- "ponto de rua" e "ponto de entrega" sao rotulos internos (tambem no log); traduz so aqui.
+    local destName = job.dest.name
+    if destName == "ponto de entrega" then destName = T("ponto de entrega", "delivery point") end
+    if destName and destName ~= "ponto de rua" then s = s .. "  ·  " .. destName end
     if job.deadlineAt then
         local left = math.max(0, math.floor(job.deadlineAt - gameTime()))
         s = s .. string.format("  ·  %d:%02d", math.floor(left / 60), left % 60)
@@ -1224,9 +1274,9 @@ local function jobStep(job)
         end
         hudShow(jobLine(job))
     elseif job.phase == "clientSpawning" then
-        hudShow("TAXI  ·  procurando cliente...")
+        hudShow(T("TAXI  ·  procurando cliente...", "TAXI  ·  looking for a passenger..."))
     elseif job.phase == "clientApproach" or job.phase == "clientSeating" then
-        hudShow("TAXI  ·  cliente chegando...")
+        hudShow(T("TAXI  ·  cliente chegando...", "TAXI  ·  passenger on the way..."))
     else
         hudShow(jobLine(job))
     end
@@ -1237,36 +1287,36 @@ end
 ---------------------------------------------------------------------------
 local function startJob(kind, opts)
     opts = opts or {}
-    local ok, why = canStart()
+    local ok, why, msg = canStart()
     if not ok then
-        toast(why, "warn")
+        toast(msg or why, "warn")
         log("recusado: " .. why)
         return false
     end
     local v = playerVehicle()
     if not alive(v) then
-        toast("Dirija um carro para comecar.", "warn")
+        toast(T("Dirija um carro para comecar.", "Drive a car to start."), "warn")
         return false
     end
     local blocked = vehicleBlockedTag(v)
     if blocked then
-        toast("Este carro e de missao. Use um carro comum.", "warn")
+        toast(T("Este carro e de missao. Use um carro comum.", "This is a mission car. Use a regular one."), "warn")
         log("carro com tag de missao: " .. blocked)
         return false
     end
     local hr = healthRatio(v)
     if hr and hr < CONFIG.MinCarHealth then
-        toast("O carro esta destruido demais.", "warn")
+        toast(T("O carro esta destruido demais.", "This car is too badly damaged."), "warn")
         return false
     end
     if kind == "taxi" and not freePassengerSeat(v) then
-        toast("Precisa de um banco de passageiro livre.", "warn")
+        toast(T("Precisa de um banco de passageiro livre.", "You need a free passenger seat."), "warn")
         return false
     end
     local origin = v:K2_GetActorLocation()
     local dest = pickDestination(kind, origin)
     if not dest then
-        toast("Sem destino por perto. Va para outra area.", "warn")
+        toast(T("Sem destino por perto. Va para outra area.", "No destination nearby. Try another area."), "warn")
         log("sem destino para " .. kind)
         return false
     end
@@ -1297,15 +1347,16 @@ local function startJob(kind, opts)
     if kind == "taxi" then
         local okS, err = spawnClient(job)
         if not okS then failJob(job, err or "cliente nao chegou"); return false end
-        toast("Taxi: um cliente esta a caminho.", "info")
+        toast(T("Taxi: um cliente esta a caminho.", "Taxi: a passenger is on the way."), "info")
     else
         local okC, err = attachCargo(job)
         if not okC then failJob(job, err or "carga perdida"); return false end
         job.phase = "driving"
         if kind == "cargo" then
-            toast(illicit and "Carga de contrabando carregada. Nao deixe a policia ver." or "Carga carregada.", "info")
+            toast(illicit and T("Carga de contrabando carregada. Nao deixe a policia ver.", "Contraband loaded. Don't let the police see it.")
+                or T("Carga carregada.", "Cargo loaded."), "info")
         else
-            toast("Encomenda carregada. Leve ao destino.", "info")
+            toast(T("Encomenda carregada. Leve ao destino.", "Package loaded. Take it to the destination."), "info")
         end
     end
     hudShow(jobLine(job))
@@ -1315,7 +1366,7 @@ end
 local function cancelJob(reason)
     local job = S.job
     if not job then
-        toast("Nenhum trabalho ativo.", "info")
+        toast(T("Nenhum trabalho ativo.", "No active job."), "info")
         return false
     end
     S.job = nil
@@ -1323,7 +1374,7 @@ local function cancelJob(reason)
     pcall(endJobActors, job)
     hudHide()
     S.cooldownUntil = gameTime() + CONFIG.CooldownSec
-    toast("Trabalho cancelado.", "warn")
+    toast(T("Trabalho cancelado.", "Job cancelled."), "warn")
     return true
 end
 
@@ -1398,17 +1449,17 @@ local function registerMenu()
     if type(mfr) ~= "table" or type(mfr.registerModule) ~= "function" then return false end
     local ok = pcall(mfr.registerModule, {
         id = CONFIG.ModuleId,
-        name = "Trabalhos (taxi, entregas, cargas)",
+        name = T("Trabalhos (taxi, entregas, cargas)", "Jobs (taxi, deliveries, cargo)"),
         isEnabled = function() return S.enabled end,
         setEnabled = function(v) setEnabled(v) end,
         options = {
             {
-                id = "missions", name = "Tambem nas missoes", kind = "bool",
+                id = "missions", name = T("Tambem nas missoes", "Also during missions"), kind = "bool",
                 get = function() return CONFIG.ActiveInMissions == true end,
                 set = function(v) CONFIG.ActiveInMissions = v == true end,
             },
             {
-                id = "illicit", name = "Contrabando", kind = "choice",
+                id = "illicit", name = T("Contrabando", "Contraband"), kind = "choice",
                 values = { "0", "0.25", "0.5", "1" },
                 get = function() return tostring(CONFIG.IllicitChance) end,
                 set = function(v) CONFIG.IllicitChance = math.max(0, math.min(1, tonumber(v) or CONFIG.IllicitChance)) end,
@@ -1479,7 +1530,7 @@ end
 local function onKey(name)
     if name == "cancel" then return cancelJob("tecla") end
     if not S.enabled then
-        toast("Trabalhos desligados (F12).", "warn")
+        toast(T("Trabalhos desligados (F12).", "Jobs are off (F12)."), "warn")
         return false
     end
     if menuOpen() then return false end

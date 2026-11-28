@@ -90,6 +90,41 @@ function _G.MFR.emit(event, data)
     end
 end
 
+---------------------------------------------------------------------------
+-- Idioma dos textos dos mods: segue o idioma do jogo. "pt" quando o jogo está em português
+-- (pt, pt-BR, pt-PT), "en" para qualquer outro idioma. Lido de
+-- KismetInternationalizationLibrary:GetCurrentLanguage (verificado ao vivo no build 24975580:
+-- devolve "en" com o jogo em inglês). Cache de 10 s: mensagens em jogo acompanham uma troca de
+-- idioma; nomes do menu F12 são montados no carregamento e só mudam com Ctrl+R ou reinício.
+-- MFR.langOverride ("pt"/"en") força um idioma, para testes pela ponte.
+-- Cada módulo tem um T(pt, en) local que usa esta função quando roda no bundle.
+---------------------------------------------------------------------------
+local LANG_REFRESH_S = 10
+local langCache, langCheckedAt = nil, -math.huge
+
+local function detectLanguage()
+    local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+    if not lib or not lib:IsValid() then return nil end
+    local ok, value = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+    if not ok or type(value) ~= "string" or value == "" then return nil end
+    return value:lower():match("^pt") and "pt" or "en"
+end
+
+function _G.MFR.lang()
+    local forced = _G.MFR.langOverride
+    if forced == "pt" or forced == "en" then return forced end
+    local now = os.clock()
+    if langCache == nil or now - langCheckedAt >= LANG_REFRESH_S then
+        langCheckedAt = now
+        local detected = detectLanguage()
+        if detected and detected ~= langCache then
+            print(string.format("[MafiaFreeRide] idioma dos textos: %s\n", detected))
+        end
+        langCache = detected or langCache or "en"
+    end
+    return langCache
+end
+
 local function scriptDir()
     local src = debug.getinfo(1, "S").source:gsub("^@", "")
     return src:match("^(.*[/\\])") or "./"

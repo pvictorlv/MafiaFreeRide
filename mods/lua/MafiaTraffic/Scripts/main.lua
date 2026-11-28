@@ -26,11 +26,36 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     -- Liga/desliga, densidade e missões vêm do menu F12 (MafiaFreeRide/config.ini, seção
     -- "traffic": enabled, density, missions). Sem teclas próprias (Shift+F9/Shift+F11 saíram).
     MenuId = "traffic",
-    MenuName = "Tráfego",
+    MenuName = T("Tráfego", "Traffic"),
 
     -- Máximo de carros de tráfego vivos, por nível de densidade. O menu grava o valor do
     -- Free Ride (3/6/10/14); em missão vale o mesmo nível em MissionDensityLevels.
@@ -4015,32 +4040,32 @@ local function tryRegisterMenu()
         isEnabled = function() return S.userEnabled ~= false end,
         setEnabled = function(on) setUserEnabled(on) end,
         options = {
-            { id = "density", name = "Densidade (carros)", kind = "choice", values = labels,
+            { id = "density", name = T("Densidade (carros)", "Density (cars)"), kind = "choice", values = labels,
               get = function() return densityValue() end,
               set = function(v) setDensity(v) end },
-            { id = "missions", name = "Também nas missões", kind = "bool",
+            { id = "missions", name = T("Também nas missões", "Also during missions"), kind = "bool",
               get = function() return CONFIG.EnableInMissions == true end,
               set = function(v) setMissions(v) end },
-            { id = "headlights", name = "Faróis à noite", kind = "bool",
+            { id = "headlights", name = T("Faróis à noite", "Headlights at night"), kind = "bool",
               get = function() return CONFIG.HeadlightsEnabled == true end,
               set = function(v) setHeadlights(v) end },
-            { id = "recovery", name = "Ré quando preso", kind = "bool",
+            { id = "recovery", name = T("Ré quando preso", "Reverse when stuck"), kind = "bool",
               get = function() return CONFIG.StuckEnabled == true end,
               set = function(v) setRecovery(v) end },
-            { id = "direct_reverse", name = "Ré inteligente", kind = "bool",
+            { id = "direct_reverse", name = T("Ré inteligente", "Smart reverse"), kind = "bool",
               get = function() return CONFIG.StuckDirectReverse == true end,
               set = function(v)
                   CONFIG.StuckDirectReverse = v == true
                   saveSetting("direct_reverse", CONFIG.StuckDirectReverse)
                   log("menu: ré inteligente " .. (CONFIG.StuckDirectReverse and "ligada" or "desligada"))
               end },
-            { id = "two_way", name = "Mão dupla em rua larga", kind = "bool",
+            { id = "two_way", name = T("Mão dupla em rua larga", "Two-way on wide streets"), kind = "bool",
               get = function() return CONFIG.AllowTwoWay == true end,
               set = function(v) setTwoWay(v) end },
-            { id = "cart_routes", name = "Rotas de carroça", kind = "bool",
+            { id = "cart_routes", name = T("Rotas de carroça", "Cart routes"), kind = "bool",
               get = function() return CONFIG.AllowCartRoutes == true end,
               set = function(v) setCartRoutes(v) end },
-            { id = "custom", name = "Rotas internas", kind = "bool",
+            { id = "custom", name = T("Rotas internas", "Custom routes"), kind = "bool",
               get = function() return S.customEnabled ~= false end,
               set = function(v) setCustom(v) end },
         },
