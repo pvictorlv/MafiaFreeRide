@@ -4,7 +4,9 @@
 
 A set of Lua mods for [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) that make the Free Ride mode
 feel more alive and more dangerous: steal cars, rob civilians, get chased by the police, sell hot
-cars, repaint them, and watch the city react. All of it is toggled from an in-game menu (F12).
+cars, repaint them, run with a gang, and watch the city react. All of it is toggled from an in-game
+menu (F12). Mod text follows the game language: Portuguese when the game is in Portuguese, English
+otherwise.
 
 > **Work in progress.** Built and tested on Steam build **24975580** (UE 5.4). A game update can
 > stop UE4SS from starting until the signatures in this repo are refreshed. See
@@ -16,7 +18,8 @@ cars, repaint them, and watch the city react. All of it is toggled from an in-ga
 |---|---|
 | Car theft | Steal parked and moving cars by looking at them and pressing **E** |
 | Civilian combat | Civilians take damage, panic and flee; loot bodies with **E**; threaten and run over |
-| Police | Wanted level, police response to crimes, bribe a cop with **B** |
+| Police | Wanted level, police response to crimes, roadblocks, bribe a cop with **B** |
+| Gang | Recruit mafiosi (**R**) who follow you, fight for you and ride in your car |
 | Traffic | Ambient traffic in Free Ride with adjustable density |
 | Pedestrians | Ambient pedestrians who react to crime |
 | Ambient | Scripted background characters (market vendors, idle NPCs) become real, reactive civilians |
@@ -28,6 +31,7 @@ cars, repaint them, and watch the city react. All of it is toggled from an in-ga
 | Bodyshop | Visual customization: paint, interior, engine (**G** on foot) |
 | Map markers | Shop icons on the native map |
 | Interiors | Opens mission-only interiors in Free Ride |
+| Interface | Notices and the wanted level and gang status in the game's own mission HUD |
 | Mod menu | **F12** menu to toggle every module and change its options |
 
 ## Install
@@ -65,6 +69,9 @@ build. Watch this repo for a release that names the new build number.
 | **F12** | Open and close the mod menu (arrows to navigate, Enter or left/right to change, Esc to close) |
 | **E** | Looking at a car: steal it. Near a body: loot it. At Pasquali's: sell the car |
 | **B** | Bribe the police |
+| **R** | Near a mafioso: recruit him into your gang |
+| **H** | Bring gang members who fell behind back to you |
+| **X** | Aiming at a gang member: dismiss him |
 | **G** | Open the bodyshop (on foot, at a shop) |
 
 ## Repository layout
