@@ -600,3 +600,23 @@ Matriz `GetAttitudeTowards` lida ao vivo (0 amigo, 1 neutro, 2 hostil), linha ->
 (Player, Torrisi, Spadaro, Galente, Carabinieri, Bandits, Labor):
 PlayerFaction 0 0 2 1 2 2 1 | TorrisiClan 0 0 2 1 2 2 1 | SpadaroClan 2 2 0 2 1 1 1 |
 GalenteFamily 0 1 2 0 1 2 2 | Carabinieri 2 2 1 2 0 2 2 | Bandits 2 2 1 2 2 0 2 | Labor 1 1 1 1 1 1 0.
+
+## Bug 2026-11-28 (2): gangue parada no tiroteio com a polícia
+
+- **MafiaAI pegava os aliados** (filtro por classe `Bandit`, sem excluir a gangue): o aliado
+  segue e vê o jogador, contava como "contato", e a reaquisição chamava
+  `SetAgentToFullyAwareForTarget(aliado, JOGADOR)` — o alvo de combate virava o jogador amigo
+  (aliado só encarava) e a busca o mandava para a LKP do jogador. Correção no MafiaAI:
+  `isGangMember` (tags `MafiaAlliesMember`/`MafiaAllies`) fora da varredura.
+- **Postura defensiva não reagia ao confronto iniciado pelo jogador** (tiro do jogador só conta
+  na agressiva; NPC só conta se atirar a <= 40 m do jogador ou se a vida cair). Novo
+  `policeAssistScan`: com `MafiaPolice.GetLevel() >= PoliceAssistLevel` (2), a cada 2 s, a pé,
+  engaja o policial vivo mais próximo a até 40 m (`PoliceClassWords`), em qualquer postura.
+- `nearestHostileNPC` agora ignora NPC morto (`charAlive`).
+- Estado ao vivo antes do crash: 3 aliados vivos, Torrisi, atitude 0, seguindo a 2-10 m, sem
+  tags de outros mods; nenhum fugia.
+
+**Crash 2026-11-28 01:04 causado pela sonda de diagnóstico, não pelos mods:** um ouvinte
+`shots_fired` instalado pela ponte chamou `sh.Controller`/`GetTeamAttitude` dentro do callback
+(que roda no hook AggregateHits). `pcall` não pega access violation. Regra: sonda pela ponte
+nunca toca UObject dentro de callback de hook/barramento; só copia números e lê no tick.

@@ -69,7 +69,20 @@ local CONFIG = {
     WorldRecruit = true,
     ForceNativeFaction = false,
     Logs = false,
-    PersistGang = true,                -- repõe os membros do módulo depois de trocar de mundo
+    -- Decisão do usuário 2026-11-28: a gangue é só quem foi recrutado apontando (R); nada
+    -- aparece do nada. Por isso a troca de mundo não repõe membros por spawn.
+    PersistGang = false,               -- (antigo) repõe os membros do módulo depois de trocar de mundo
+    RegroupMinDistance = 1500,         -- H: só reúne quem está a mais de 15 m
+
+    -- Resistência (pedido do usuário 2026-11-28: "morrem rápido para a polícia"). Lido ao vivo
+    -- no UH13HealthAttributeSet: jogador MaxHealth 15, Carabinieri/Bandit 5, DamageResistance 0
+    -- em todos (escala desconhecida: não usada). O aliado recebe a vida máxima do jogador e
+    -- regenera devagar fora de combate.
+    Toughness = true,
+    AllyMaxHealth = 15,
+    AllyRegenPerSec = 0.5,             -- vida por segundo (15 = cheia em 30 s)
+    AllyRegenDelaySec = 6,             -- sem levar dano há 6 s
+    HealthAttrSetClass = "/Script/H13Health.H13HealthAttributeSet",
 
     -- Tecla R (contextual)
     RecruitRadius = 450,               -- cm
@@ -136,6 +149,12 @@ local CONFIG = {
     AggressiveScanSec = 2,
     AggressiveRadius = 3000,           -- 30 m
     AggressiveShotRadius = 3000,       -- tiro do jogador: hostil a até 30 m do local do tiro
+    -- Polícia atrás do jogador: a gangue luta mesmo na postura defensiva.
+    PoliceAssist = true,
+    PoliceAssistLevel = 2,             -- MafiaPolice.State.level >= 2 (perseguição/tiro)
+    PoliceAssistRadius = 4000,         -- policial vivo a até 40 m do jogador
+    PoliceAssistScanSec = 2,
+    PoliceClassWords = { "carabinieri", "police", "polizia" },
 
     -- Veículo
     VehicleBoardRadius = 1200,         -- 12 m
@@ -460,6 +479,7 @@ do
     CONFIG.Logs = setting("logs", CONFIG.Logs)
     CONFIG.Hud = setting("hud", CONFIG.Hud)
     CONFIG.EscortCar = setting("escort_car", CONFIG.EscortCar)
+    CONFIG.Toughness = setting("toughness", CONFIG.Toughness)
 end
 
 ---------------------------------------------------------------------------
@@ -1441,10 +1461,98 @@ end
 
 -- Facção da gangue (GangFaction = TorrisiClan) + velocidade de caminhada de combate. Guarda a velocidade original.
 -- Sem a leitura confiável de MaxWalkSpeed, NÃO mexe na velocidade nativa.
+-- Vida do aliado pelo atributo nativo (UH13HealthAttributeSet via
+-- NeroHealthComponent.AbilitySystemComponent:GetAttributeSet). Escreve só os floats
+-- BaseValue/CurrentValue já existentes; nenhum struct é montado nem passado a UFunction.
+-- Numa tabela para não somar locais no chunk (limite de 200 do Lua 5.4).
+local Toughness = {}
+
+function Toughness.set(rec)
+    local ch = rec.char
+    if not alive(ch) then return nil end
+    local as = rec.attrSet
+    if as ~= nil and valid(as) then return as end
+    local cls = cdo(CONFIG.HealthAttrSetClass)
+    if not cls then return nil end
+    local found = nil
+    pcall(function()
+        local asc = ch.NeroHealthComponent.AbilitySystemComponent
+        if valid(asc) then found = asc:GetAttributeSet(cls) end
+    end)
+    if valid(found) then rec.attrSet = found; return found end
+    return nil
+end
+
+function Toughness.read(as, field)
+    local ok, v = pcall(function() return as[field].CurrentValue end)
+    if ok and type(v) == "number" then return v end
+    return nil
+end
+
+function Toughness.write(as, field, v)
+    return pcall(function()
+        as[field].BaseValue = v
+        as[field].CurrentValue = v
+    end)
+end
+
+function Toughness.apply(rec)
+    if not CONFIG.Toughness or rec.toughApplied then return end
+    if not charAlive(rec.char) then return end
+    local as = Toughness.set(rec)
+    if not as then dbg("resistência: atributo de vida não encontrado"); return end
+    local max = Toughness.read(as, "MaxHealth")
+    local hp = Toughness.read(as, "Health")
+    if not (max and hp) or hp <= 0 then return end
+    rec.origMaxHealth = rec.origMaxHealth or max
+    if max < CONFIG.AllyMaxHealth then
+        Toughness.write(as, "MaxHealth", CONFIG.AllyMaxHealth)
+        Toughness.write(as, "Health", CONFIG.AllyMaxHealth)
+    end
+    rec.toughApplied = true
+    rec.lastHp = Toughness.read(as, "Health")
+    dbg(string.format("resistência: %s vida %.1f/%.1f -> %s", tostring(rec.displayName), hp, max,
+        tostring(rec.lastHp)))
+end
+
+-- Regeneração lenta fora de combate; chamada no tick para cada membro vivo.
+function Toughness.regen(rec, t)
+    if not CONFIG.Toughness or not rec.toughApplied then return end
+    if not charAlive(rec.char) then return end
+    local as = Toughness.set(rec)
+    if not as then return end
+    local hp = Toughness.read(as, "Health")
+    local max = Toughness.read(as, "MaxHealth")
+    if not (hp and max) or hp <= 0 then return end
+    if rec.lastHp and hp < rec.lastHp - 0.001 then rec.lastHurtAt = t end
+    local dt = rec.lastRegenAt and (t - rec.lastRegenAt) or 0
+    rec.lastRegenAt = t
+    if hp < max and t - (rec.lastHurtAt or -math.huge) >= CONFIG.AllyRegenDelaySec
+        and dt > 0 and dt < 2 then
+        local nh = math.min(max, hp + CONFIG.AllyRegenPerSec * dt)
+        Toughness.write(as, "Health", nh)
+        hp = nh
+    end
+    rec.lastHp = hp
+end
+
+-- Recruta do mundo dispensado volta à vida máxima original (vida atual limitada a ela).
+function Toughness.restore(rec)
+    if not rec.toughApplied or not rec.origMaxHealth then return end
+    if not charAlive(rec.char) then return end
+    local as = Toughness.set(rec)
+    if not as then return end
+    Toughness.write(as, "MaxHealth", rec.origMaxHealth)
+    local hp = Toughness.read(as, "Health")
+    if hp and hp > rec.origMaxHealth then Toughness.write(as, "Health", rec.origMaxHealth) end
+    rec.toughApplied = false
+end
+
 local function setupMember(rec)
     local ch = rec.char
     if not alive(ch) then return end
     pcall(setFaction, ch, CONFIG.GangFaction)
+    pcall(Toughness.apply, rec)
     -- SetFactionOfAgent não muda o team ID: aplica o time do jogador no controller.
     -- Recruta do mundo só muda se o time original foi lido (senão a defesa nativa age).
     local ctrl = controllerOf(ch)
@@ -1472,6 +1580,7 @@ local function restoreWorldMember(rec)
     local ch = rec.char
     if not (alive(ch) and charAlive(ch)) then return end
     pcall(setFaction, ch, rec.origFaction or CONFIG.TorrisiFaction)
+    pcall(Toughness.restore, rec)
     -- Só restaura o time se ele foi lido e, portanto, alterado.
     local ctrl = controllerOf(ch)
     if ctrl and rec.origTeam ~= nil then setControllerTeam(ctrl, rec.origTeam) end
@@ -1530,14 +1639,17 @@ local function liveNPCs(forceFresh)
 end
 
 -- Hostil mais próximo de um ponto, com filtro de nome ANTES de ler posição (crash 15:41).
-local function nearestHostileNPC(ctx, center, radius, forceFresh)
+-- classWords (opcional): só classes cujo nome contém uma dessas palavras (ex.: polícia).
+-- accept (opcional): predicado extra sobre o candidato (ator), lido no tick.
+local function nearestHostileNPC(ctx, center, radius, forceFresh, classWords, accept)
     local list = liveNPCs(forceFresh)
     local best, bestD = nil, nil
     local gangSet = gangAddrSet()
     for _, a in ipairs(list) do
         if not sameObj(a, ctx.player) then
             local cn = classNameOf(a)
-            if cn and not classNameExcluded(cn) and not hasMissionishTag(a) then
+            if cn and not classNameExcluded(cn) and not hasMissionishTag(a)
+                and (classWords == nil or classMatchesAny(cn, classWords)) then
                 local ad = addrOf(a)
                 if ad and not gangSet[ad] then
                     local l = locOf(a)
@@ -1546,7 +1658,8 @@ local function nearestHostileNPC(ctx, center, radius, forceFresh)
                         if d <= radius then
                             local ctrl = controllerOf(a)
                             local att = ctrl and attitudeToPlayer(ctrl, ctx.player) or nil
-                            if att == CONFIG.HostileAttitude then
+                            if att == CONFIG.HostileAttitude and charAlive(a)
+                                and (accept == nil or accept(a)) then
                                 if not bestD or d < bestD then
                                     best, bestD = a, d
                                 end
@@ -2621,7 +2734,11 @@ end
 ---------------------------------------------------------------------------
 -- Fora da vista: fora do cone da câmera e não renderizado há EscortRenderedTolerance. Sem
 -- câmera conhecida, conta como NA vista (nada de teleporte/sumiço às cegas).
-local function unseen(ctx, actor, loc)
+-- Funções do carro de escolta numa tabela: o chunk principal passou do limite de 200
+-- locais do Lua 5.4 (allies.lua não carregava, 2026-11-28).
+local Escort = {}
+
+function Escort.unseen(ctx, actor, loc)
     if not (ctx and ctx.camLoc and ctx.camFwd and loc) then return false end
     if inView(ctx.camLoc, ctx.camFwd, loc) then return false end
     if actor ~= nil then
@@ -2632,7 +2749,7 @@ local function unseen(ctx, actor, loc)
 end
 
 -- Frente horizontal normalizada do ator (nil com o carro de pé/capotado).
-local function flatForward(actor)
+function Escort.flatForward(actor)
     local fwd = nil
     pcall(function() fwd = actor:GetActorForwardVector() end)
     if not (fwd and type(fwd.X) == "number" and type(fwd.Y) == "number") then return nil end
@@ -2641,7 +2758,7 @@ local function flatForward(actor)
     return { X = fwd.X / fl, Y = fwd.Y / fl }
 end
 
-local function seatCountOf(vehicle)
+function Escort.seatCountOf(vehicle)
     local seats = seatsOf(vehicle)
     if not seats then return 0, nil end
     local ok, n = pcall(function() return seats:GetSeatsCount() end)
@@ -2649,8 +2766,8 @@ local function seatCountOf(vehicle)
     return n, seats
 end
 
-local function freePassengerCount(vehicle, taken)
-    local n, seats = seatCountOf(vehicle)
+function Escort.freePassengerCount(vehicle, taken)
+    local n, seats = Escort.seatCountOf(vehicle)
     local c = 0
     for i = 0, n - 1 do
         if not (taken and taken[i]) then
@@ -2664,11 +2781,11 @@ local function freePassengerCount(vehicle, taken)
 end
 
 -- Jogador ou qualquer personagem (vivo ou não) num banco: carro ocupado nunca é destruído.
-local function vehicleOccupied(vehicle)
+function Escort.vehicleOccupied(vehicle)
     local inV = false
     pcall(function() inV = vehicle:IsPlayerInVehicle() == true end)
     if inV then return true end
-    local n, seats = seatCountOf(vehicle)
+    local n, seats = Escort.seatCountOf(vehicle)
     for i = 0, n - 1 do
         local ok, seat = pcall(function() return seats:GetSeat(i) end)
         if ok and valid(seat) and valid(seatOccupant(seat)) then return true end
@@ -2677,7 +2794,7 @@ local function vehicleOccupied(vehicle)
 end
 
 -- Carro da escolta revalidado: endereço guardado + conjunto vivo (tag EscortTag) + nome.
-local function escortVehicle(e)
+function Escort.escortVehicle(e)
     if not (e and e.vehicle ~= nil) or S.liveOk ~= true then return nil end
     if addrOf(e.vehicle) ~= e.vehicleAddr then return nil end
     if not isLive(e.vehicle, e.vehicleName) then return nil end
@@ -2685,7 +2802,7 @@ local function escortVehicle(e)
     return e.vehicle
 end
 
-local function escortSpline(e)
+function Escort.escortSpline(e)
     if not (e and e.holder ~= nil and e.spline ~= nil) then return nil end
     if not isLive(e.holder, e.holderName) then return nil end
     if not valid(e.spline) then return nil end
@@ -2693,7 +2810,7 @@ local function escortSpline(e)
 end
 
 -- Ator vazio na origem com um USplineComponent como raiz (MafiaPolice makePathHolder).
-local function makeEscortHolder()
+function Escort.makeEscortHolder()
     local world = GS.GetWorld()
     local actorCls, splineCls = cdo("/Script/Engine.Actor"), cdo("/Script/Engine.SplineComponent")
     local kml = cdo("/Script/Engine.Default__KismetMathLibrary")
@@ -2712,7 +2829,7 @@ local function makeEscortHolder()
     return holder, comp
 end
 
-local function stopEscortCar(v, hand)
+function Escort.stopEscortCar(v, hand)
     if not alive(v) then return end
     pcall(function() if v:IsFollowingSpline() then v:StopFollowingSplinePath() end end)
     pcall(function() v:SetBrake(1) end)
@@ -2720,8 +2837,8 @@ local function stopEscortCar(v, hand)
 end
 
 -- SetSplinePoints(World) + FollowSplinePath(Stop), como driveCar do MafiaPolice.
-local function escortDrive(e, v, pts, limit, reverse)
-    local sp = escortSpline(e)
+function Escort.escortDrive(e, v, pts, limit, reverse)
+    local sp = Escort.escortSpline(e)
     if not (sp and v and pts and #pts >= 2) then return false end
     local ok, err = pcall(function()
         sp:SetSplinePoints(pts, 1, true) -- ESplineCoordinateSpace::World
@@ -2738,7 +2855,7 @@ local function escortDrive(e, v, pts, limit, reverse)
 end
 
 -- Rastro do carro do jogador (só tabelas Lua): é a rua por onde a escolta vai e de onde ela nasce.
-local function recordEscortTrail(pv)
+function Escort.recordEscortTrail(pv)
     local l = locOf(pv)
     if not l then return end
     local trail = S.escortTrail
@@ -2753,13 +2870,13 @@ local function recordEscortTrail(pv)
         while #trail > CONFIG.EscortTrailMax do table.remove(trail, 1) end
     end
     S.lastPvLoc = vec(l.X, l.Y, l.Z)
-    local f = flatForward(pv)
+    local f = Escort.flatForward(pv)
     if f then S.lastPvFwd = f end
 end
 
 -- Caminho: escolta -> rastro do jogador a partir do ponto logo depois do mais perto da escolta,
 -- cortado a endGap do alvo -> ponto endGap atrás do alvo no eixo dele. Nunca passa do alvo.
-local function escortPathPoints(eLoc, target, fwd, endGap)
+function Escort.escortPathPoints(eLoc, target, fwd, endGap)
     local pts = { vec(eLoc.X, eLoc.Y, eLoc.Z) }
     local trail = S.escortTrail or {}
     local i0, best = nil, math.huge
@@ -2786,7 +2903,7 @@ end
 -- Ponto ATRÁS de ref (eixo fwd): rastro do jogador, depois ruas do MafiaTraffic (leitura), depois
 -- reta atrás no navmesh. Sem outro carro a EscortClearRadius. Fora da vista primeiro; na vista só
 -- longe (e nunca com requireOut). Uma varredura de veículos por tentativa (nunca por tick).
-local function escortSpawnPoint(ctx, ref, fwd, requireOut, exclude)
+function Escort.escortSpawnPoint(ctx, ref, fwd, requireOut, exclude)
     if not (ctx and ref and fwd) then return nil end
     local cars = {}
     local exAddr = addrOf(exclude)
@@ -2857,15 +2974,15 @@ local function escortSpawnPoint(ctx, ref, fwd, requireOut, exclude)
     return vec(best.p.X, best.p.Y, best.p.Z + CONFIG.EscortSpawnZOffset), best.yaw
 end
 
-local function spawnEscort(ctx, t, pv)
+function Escort.spawnEscort(ctx, t, pv)
     local path = nil
     for _, entry in ipairs(CONFIG.EscortSpawners) do
         if getClass(entry.path) then path = entry.path; break end
     end
     if not path then S.escortReason = "classe do carro não carregada"; return false end
-    local ref, fwd = locOf(pv), flatForward(pv)
+    local ref, fwd = locOf(pv), Escort.flatForward(pv)
     if not (ref and fwd) then S.escortReason = "sem direção do carro do jogador"; return false end
-    local p, yaw = escortSpawnPoint(ctx, ref, fwd, false, nil)
+    local p, yaw = Escort.escortSpawnPoint(ctx, ref, fwd, false, nil)
     if not p then S.escortReason = "sem ponto atrás do carro"; dbg("escolta: sem ponto atrás do carro"); return false end
     local sp = spawnSpawner(path, p, { Pitch = 0, Yaw = yaw, Roll = 0 })
     if not sp then S.escortReason = "spawner: " .. tostring(S.lastSpawnReason); return false end
@@ -2878,7 +2995,7 @@ local function spawnEscort(ctx, t, pv)
 end
 
 -- Instância pronta: tag, solta do spawner (bAutoDestroy levaria o carro junto), holder do spline.
-local function adoptEscort(e, t)
+function Escort.adoptEscort(e, t)
     local v = spawnedInstance(e.spawner)
     if not v then return false end
     addTag(v, CONFIG.EscortTag)
@@ -2886,20 +3003,20 @@ local function adoptEscort(e, t)
     liveAdd(v)
     pcall(detachAndDestroySpawner, e.spawner, v)
     e.spawner, e.spawnerName = nil, nil
-    local holder, comp = makeEscortHolder()
+    local holder, comp = Escort.makeEscortHolder()
     if holder then
         e.holder, e.holderName, e.spline = holder, nameOf(holder), comp
         liveAdd(holder)
     else
         log("escolta: holder do spline não criado; o carro não vai andar")
     end
-    stopEscortCar(v, true)
+    Escort.stopEscortCar(v, true)
     e.phase, e.phaseAt = "ready", t
     log("escolta: carro pronto (" .. tostring(e.vehicleName) .. ")")
     return true
 end
 
-local function escortRiders()
+function Escort.escortRiders()
     local list = {}
     for _, rec in ipairs(S.gang) do
         local ph = rec.phase
@@ -2908,14 +3025,14 @@ local function escortRiders()
     return list
 end
 
-local function escortDriverRec()
+function Escort.escortDriverRec()
     for _, rec in ipairs(S.gang) do
         if rec.escort and rec.escortDriver and (rec.phase == "boarding" or rec.phase == "seated") then return rec end
     end
     return nil
 end
 
-local function escortTaken()
+function Escort.escortTaken()
     local taken = {}
     for _, rec in ipairs(S.gang) do
         if rec.escort and (rec.phase == "boarding" or rec.phase == "seated") and rec.seatIndex ~= nil then
@@ -2926,8 +3043,8 @@ local function escortTaken()
 end
 
 -- Banco livre da escolta: o do motorista quando ainda não há motorista, senão passageiro.
-local function escortFreeSeat(v, taken, wantDriver)
-    local n, seats = seatCountOf(v)
+function Escort.escortFreeSeat(v, taken, wantDriver)
+    local n, seats = Escort.seatCountOf(v)
     for i = 0, n - 1 do
         if not taken[i] then
             local ok, seat = pcall(function() return seats:GetSeat(i) end)
@@ -2941,7 +3058,7 @@ local function escortFreeSeat(v, taken, wantDriver)
 end
 
 -- EnterSeat é instantâneo; o SeatedCharacter é conferido num tick seguinte (checkEscortSeat).
-local function escortSeatNow(rec, v, idx, t)
+function Escort.escortSeatNow(rec, v, idx, t)
     local ch = rec.char
     if not (alive(ch) and v and idx ~= nil) then return false end
     local seats = seatsOf(v)
@@ -2969,7 +3086,7 @@ local function escortSeatNow(rec, v, idx, t)
 end
 
 -- Embarque direto (escolta fora da vista): leva o aliado para a lateral do carro e senta.
-local function escortDirectSeat(rec, ctx, v, idx, t)
+function Escort.escortDirectSeat(rec, ctx, v, idx, t)
     local ch = rec.char
     local l, cl = locOf(ch), locOf(v)
     if l and cl and dist(l, cl) > CONFIG.BoardEnterRadius then
@@ -2981,12 +3098,12 @@ local function escortDirectSeat(rec, ctx, v, idx, t)
             pcall(function() return ch:K2_TeleportTo(p, { Pitch = 0, Yaw = 0, Roll = 0 }) end)
         end
     end
-    if escortSeatNow(rec, v, idx, t) then return true end
+    if Escort.escortSeatNow(rec, v, idx, t) then return true end
     rec.nextEscortAt = t + CONFIG.BoardRetrySec
     return false
 end
 
-local function updateEscortBoarding(rec, ctx, t, v, canSeat)
+function Escort.updateEscortBoarding(rec, ctx, t, v, canSeat)
     local ch = rec.char
     if not (alive(ch) and v and rec.vehicleAddr == addrOf(v)) then
         rec.phase = "active"
@@ -3003,7 +3120,7 @@ local function updateEscortBoarding(rec, ctx, t, v, canSeat)
     local late = t - (rec.boardingSince or t) >= CONFIG.EscortBoardTimeoutSec
     if close or late then
         if not canSeat then return end       -- escolta andando: espera parar
-        if not escortSeatNow(rec, v, rec.seatIndex, t) then
+        if not Escort.escortSeatNow(rec, v, rec.seatIndex, t) then
             rec.phase = "active"
             clearVehicleRefs(rec)
             rec.nextEscortAt = t + CONFIG.BoardRetrySec
@@ -3022,7 +3139,7 @@ local function updateEscortBoarding(rec, ctx, t, v, canSeat)
 end
 
 -- Mesma revalidação do carro do jogador: uma nova tentativa com a escolta parada, depois a pé.
-local function checkEscortSeat(rec, v, t, slow)
+function Escort.checkEscortSeat(rec, v, t, slow)
     local ch = rec.char
     if inSeat(v, rec.seatIndex, ch) then
         rec.seatCheckAt, rec.seatFails = nil, nil
@@ -3032,7 +3149,7 @@ local function checkEscortSeat(rec, v, t, slow)
     if t - rec.seatCheckAt < 1 then return end
     rec.seatCheckAt = nil
     rec.seatFails = (rec.seatFails or 0) + 1
-    local reseated = slow and rec.seatFails < 2 and escortSeatNow(rec, v, rec.seatIndex, t)
+    local reseated = slow and rec.seatFails < 2 and Escort.escortSeatNow(rec, v, rec.seatIndex, t)
     if not reseated then
         dbg("escolta: banco não pegou: " .. tostring(rec.displayName) .. " fica a pé")
         detachFromVehicle(ch)
@@ -3042,7 +3159,7 @@ local function checkEscortSeat(rec, v, t, slow)
     end
 end
 
-local function escortDismountAll(t)
+function Escort.escortDismountAll(t)
     for _, rec in ipairs(S.gang) do
         if rec.escort and rec.char ~= nil and isLive(rec.char, rec.charName) then
             if rec.phase == "seated" then
@@ -3058,7 +3175,7 @@ local function escortDismountAll(t)
 end
 
 -- Carro sumiu (streaming/destruído): aliados soltos e a pé, sem tocar no carro.
-local function escortDropRiders()
+function Escort.escortDropRiders()
     for _, rec in ipairs(S.gang) do
         if rec.escort then
             if rec.char ~= nil and isLive(rec.char, rec.charName) then pcall(detachFromVehicle, rec.char) end
@@ -3068,7 +3185,7 @@ local function escortDropRiders()
 end
 
 -- Destruído/pegando fogo: saúde nativa, tag de carcaça e estágio do MafiaVehicleDamage (leitura).
-local function escortWrecked(v)
+function Escort.escortWrecked(v)
     local r = nil
     pcall(function() r = v:GetHealthRatio() end)
     if type(r) == "number" and r <= CONFIG.EscortAbandonHealth then return true end
@@ -3083,11 +3200,11 @@ local function escortWrecked(v)
 end
 
 -- Larga o carro: freia, destrói o holder e põe na lista de aposentados (some quando der).
-local function escortRetire(e, why)
+function Escort.escortRetire(e, why)
     if not e then return end
-    local v = escortVehicle(e)
-    if v then stopEscortCar(v, true) end
-    if escortSpline(e) then destroyActor(e.holder) end
+    local v = Escort.escortVehicle(e)
+    if v then Escort.stopEscortCar(v, true) end
+    if Escort.escortSpline(e) then destroyActor(e.holder) end
     if e.spawner ~= nil and isLive(e.spawner, e.spawnerName) then pcall(detachAndDestroySpawner, e.spawner, nil) end
     if v then
         S.escortRetired[#S.escortRetired + 1] = { vehicle = v, addr = e.vehicleAddr, name = e.vehicleName }
@@ -3096,19 +3213,19 @@ local function escortRetire(e, why)
     log("escolta: carro largado (" .. tostring(why) .. ")")
 end
 
-local function escortDestroy(e, why)
-    local v = escortVehicle(e)
-    if v then stopEscortCar(v, true) end
-    if escortSpline(e) then destroyActor(e.holder) end
+function Escort.escortDestroy(e, why)
+    local v = Escort.escortVehicle(e)
+    if v then Escort.stopEscortCar(v, true) end
+    if Escort.escortSpline(e) then destroyActor(e.holder) end
     if v then destroyActor(v) end
     if S.escort == e then S.escort = nil end
     log("escolta: carro removido (" .. tostring(why) .. ")")
 end
 
 -- O jogador entrou no carro da escolta: vira o carro dele (aliados ficam como passageiros comuns).
-local function escortHandover(e, v)
+function Escort.escortHandover(e, v)
     pcall(function() if v:IsFollowingSpline() then v:StopFollowingSplinePath() end end)
-    if escortSpline(e) then destroyActor(e.holder) end
+    if Escort.escortSpline(e) then destroyActor(e.holder) end
     pcall(removeTag, v, CONFIG.EscortTag)
     for _, rec in ipairs(S.gang) do
         if rec.escort then rec.escort = nil; rec.escortDriver = nil end
@@ -3119,12 +3236,12 @@ end
 
 -- Reposição: teleporta o carro para um ponto atrás do jogador, FORA da vista (os dois lados:
 -- quem chama confere o carro; o ponto é exigido fora da vista aqui).
-local function escortReposition(ctx, t, e, v, pvLoc, fwd)
+function Escort.escortReposition(ctx, t, e, v, pvLoc, fwd)
     if not fwd or t < (e.repositionAt or 0) then return false end
     e.repositionAt = t + CONFIG.EscortRetrySec
-    local p, yaw = escortSpawnPoint(ctx, pvLoc, fwd, true, v)
+    local p, yaw = Escort.escortSpawnPoint(ctx, pvLoc, fwd, true, v)
     if not p then return false end
-    stopEscortCar(v, false)
+    Escort.stopEscortCar(v, false)
     local ok, r = pcall(function() return v:K2_TeleportTo(p, { Pitch = 0, Yaw = yaw, Roll = 0 }) end)
     if not (ok and r ~= false) then dbg("escolta: K2_TeleportTo do carro recusado"); return false end
     e.repathAt, e.braking, e.progressAt, e.progressLoc, e.limit = 0, nil, nil, nil, nil
@@ -3134,11 +3251,11 @@ local function escortReposition(ctx, t, e, v, pvLoc, fwd)
 end
 
 -- Ré nativa curta (FollowSplinePath com bReverseDriving, parcialmente verificada no MafiaTraffic).
-local function escortReverse(e, v, eLoc, t)
-    local f = flatForward(v)
+function Escort.escortReverse(e, v, eLoc, t)
+    local f = Escort.flatForward(v)
     if not f then return false end
     local back = vec(eLoc.X - f.X * CONFIG.EscortReverseDistance, eLoc.Y - f.Y * CONFIG.EscortReverseDistance, eLoc.Z)
-    if escortDrive(e, v, { vec(eLoc.X, eLoc.Y, eLoc.Z), back }, CONFIG.EscortReverseSpeed, true) then
+    if Escort.escortDrive(e, v, { vec(eLoc.X, eLoc.Y, eLoc.Z), back }, CONFIG.EscortReverseSpeed, true) then
         e.reverseUntil = t + CONFIG.EscortReverseSec
         log("escolta: presa, dando ré")
         return true
@@ -3146,10 +3263,10 @@ local function escortReverse(e, v, eLoc, t)
     return false
 end
 
-local function escortFollowStep(ctx, t, e, v, pv, eLoc)
+function Escort.escortFollowStep(ctx, t, e, v, pv, eLoc)
     local pvLoc = locOf(pv)
     if not pvLoc then return end
-    local fwd = flatForward(pv) or S.lastPvFwd
+    local fwd = Escort.flatForward(pv) or S.lastPvFwd
     local d = dist(eLoc, pvLoc)
     local ps = vehicleSpeed(pv) or 0
     local gap = CONFIG.EscortGap
@@ -3163,7 +3280,7 @@ local function escortFollowStep(ctx, t, e, v, pv, eLoc)
     local beside = along > -gap * 0.5 and d < gap * 3
     if d <= gap or beside or (e.braking and d < gap + CONFIG.EscortResumeMargin) then
         if not e.braking then
-            stopEscortCar(v, false)
+            Escort.stopEscortCar(v, false)
             e.braking = true
         end
         e.progressAt, e.progressLoc, e.farSince = nil, nil, nil
@@ -3177,8 +3294,8 @@ local function escortFollowStep(ctx, t, e, v, pv, eLoc)
     end
     limit = math.min(limit, CONFIG.EscortMaxSpeed)
     if e.braking or t >= (e.repathAt or 0) then
-        local pts = escortPathPoints(eLoc, pvLoc, fwd, gap)
-        if pts and escortDrive(e, v, pts, limit, false) then e.braking = nil end
+        local pts = Escort.escortPathPoints(eLoc, pvLoc, fwd, gap)
+        if pts and Escort.escortDrive(e, v, pts, limit, false) then e.braking = nil end
         e.repathAt = t + CONFIG.EscortRepathSec
     elseif e.limit == nil or math.abs(limit - e.limit) >= 100 then
         pcall(function() v:SetAISpeedLimit(limit) end)
@@ -3187,8 +3304,8 @@ local function escortFollowStep(ctx, t, e, v, pv, eLoc)
     -- Muito atrás por EscortFarSec: reposiciona fora da vista (nunca teleporta na vista).
     if d > CONFIG.EscortFarDistance then
         e.farSince = e.farSince or t
-        if t - e.farSince >= CONFIG.EscortFarSec and unseen(ctx, v, eLoc) then
-            if escortReposition(ctx, t, e, v, pvLoc, fwd) then e.farSince = nil; return end
+        if t - e.farSince >= CONFIG.EscortFarSec and Escort.unseen(ctx, v, eLoc) then
+            if Escort.escortReposition(ctx, t, e, v, pvLoc, fwd) then e.farSince = nil; return end
         end
     else
         e.farSince = nil
@@ -3202,10 +3319,10 @@ local function escortFollowStep(ctx, t, e, v, pv, eLoc)
             e.progressAt, e.progressLoc = t, vec(eLoc.X, eLoc.Y, eLoc.Z)
             if moved < CONFIG.EscortStuckProgress then
                 e.stuckTries = (e.stuckTries or 0) + 1
-                if unseen(ctx, v, eLoc) and escortReposition(ctx, t, e, v, pvLoc, fwd) then
+                if Escort.unseen(ctx, v, eLoc) and Escort.escortReposition(ctx, t, e, v, pvLoc, fwd) then
                     e.stuckTries = 0
                 elseif e.stuckTries <= CONFIG.EscortReverseTries then
-                    escortReverse(e, v, eLoc, t)
+                    Escort.escortReverse(e, v, eLoc, t)
                 end
             else
                 e.stuckTries = 0
@@ -3218,7 +3335,7 @@ end
 
 -- Aliados a pé que sobram: a pé (active/joining), vivos, fora de combate, além dos bancos livres
 -- de passageiro do carro do jogador. Os mais longe do carro vão para a escolta.
-local function escortCandidates(ctx, pv, t)
+function Escort.escortCandidates(ctx, pv, t)
     local pvAddr = addrOf(pv)
     local taken = {}
     for _, rec in ipairs(S.gang) do
@@ -3227,7 +3344,7 @@ local function escortCandidates(ctx, pv, t)
             taken[rec.seatIndex] = true
         end
     end
-    local free = freePassengerCount(pv, taken)
+    local free = Escort.freePassengerCount(pv, taken)
     local pvLoc = locOf(pv)
     local onFoot = {}
     for _, rec in ipairs(S.gang) do
@@ -3251,18 +3368,18 @@ end
 -- Embarque: jogador parado e aliado perto da escolta => anda até a porta; escolta fora da vista
 -- e (jogador andando ou aliado fora da vista) => senta direto; senão espera. Escolta andando:
 -- ninguém entra.
-local function escortAssign(ctx, t, v, cands)
+function Escort.escortAssign(ctx, t, v, cands)
     if #cands == 0 then return end
     if (vehicleSpeed(v) or 0) >= CONFIG.EscortSeatMaxSpeed then return end
     local cl = locOf(v)
     if not cl then return end
-    local taken = escortTaken()
-    local escortOut = unseen(ctx, v, cl)
+    local taken = Escort.escortTaken()
+    local escortOut = Escort.unseen(ctx, v, cl)
     local playerStill = S.vehicleStillSince ~= nil
     for _, c in ipairs(cands) do
         local rec = c.rec
-        local wantDriver = escortDriverRec() == nil
-        local idx = escortFreeSeat(v, taken, wantDriver)
+        local wantDriver = Escort.escortDriverRec() == nil
+        local idx = Escort.escortFreeSeat(v, taken, wantDriver)
         if idx == nil then break end
         if playerStill and dist(c.loc, cl) <= CONFIG.EscortWalkRadius then
             if startBoarding(rec, v, idx, ctx, t) then
@@ -3270,15 +3387,15 @@ local function escortAssign(ctx, t, v, cands)
                 rec.escortDriver = wantDriver
                 taken[idx] = true
             end
-        elseif escortOut and (not playerStill or unseen(ctx, rec.char, c.loc)) then
-            if escortDirectSeat(rec, ctx, v, idx, t) then taken[idx] = true end
+        elseif escortOut and (not playerStill or Escort.unseen(ctx, rec.char, c.loc)) then
+            if Escort.escortDirectSeat(rec, ctx, v, idx, t) then taken[idx] = true end
         end
     end
 end
 
 -- Onde estacionar quando o jogador sai: EscortParkBehind atrás de onde o carro dele ficou. Com a
 -- escolta desligada no menu, para onde está.
-local function escortStopPoint(eLoc)
+function Escort.escortStopPoint(eLoc)
     if CONFIG.EscortCar and CONFIG.Vehicle and S.lastPvLoc and S.lastPvFwd then
         local l, f = S.lastPvLoc, S.lastPvFwd
         return vec(l.X - f.X * CONFIG.EscortParkBehind, l.Y - f.Y * CONFIG.EscortParkBehind, l.Z), true
@@ -3286,7 +3403,7 @@ local function escortStopPoint(eLoc)
     return vec(eLoc.X, eLoc.Y, eLoc.Z), false
 end
 
-local function updateEscort(ctx, t)
+function Escort.updateEscort(ctx, t)
     if S.liveOk ~= true then return end      -- sem conjunto vivo confiável: não toca em refs
     local pv = S.playerVehicle
     local want = CONFIG.EscortCar == true and CONFIG.Vehicle == true and pv ~= nil
@@ -3299,7 +3416,7 @@ local function updateEscort(ctx, t)
             S.escortReason = "spawner sumiu"
             return
         end
-        if not adoptEscort(e, t) then
+        if not Escort.adoptEscort(e, t) then
             if t - (e.t0 or t) > CONFIG.SpawnTimeoutSec then
                 pcall(detachAndDestroySpawner, e.spawner, nil)
                 S.escort = nil
@@ -3311,18 +3428,18 @@ local function updateEscort(ctx, t)
         end
     end
 
-    local v = e and escortVehicle(e) or nil
+    local v = e and Escort.escortVehicle(e) or nil
     if e and not v then
-        escortDropRiders()
+        Escort.escortDropRiders()
         S.escort, e = nil, nil
         log("escolta: carro sumiu; aliados voltam a pé")
     end
     if v and pv and sameObj(v, pv) then
-        escortHandover(e, v)
+        Escort.escortHandover(e, v)
         return
     end
 
-    local cands = want and escortCandidates(ctx, pv, t) or {}
+    local cands = want and Escort.escortCandidates(ctx, pv, t) or {}
     if #cands > 0 then S.escortNeedSince = S.escortNeedSince or t else S.escortNeedSince = nil end
     local needReady = S.escortNeedSince ~= nil and t - S.escortNeedSince >= CONFIG.EscortRequestDelaySec
     if not needReady then cands = {} end
@@ -3330,7 +3447,7 @@ local function updateEscort(ctx, t)
     if not e then
         if needReady and t >= (S.escortNextSpawnAt or 0) then
             S.escortNextSpawnAt = t + CONFIG.EscortRetrySec
-            spawnEscort(ctx, t, pv)
+            Escort.spawnEscort(ctx, t, pv)
         end
         return
     end
@@ -3343,38 +3460,38 @@ local function updateEscort(ctx, t)
         if rec.escort and rec.char ~= nil and isLive(rec.char, rec.charName) then
             if rec.phase == "boarding" then
                 if want and (e.phase == "ready" or e.phase == "following") then
-                    updateEscortBoarding(rec, ctx, t, v, slow)
+                    Escort.updateEscortBoarding(rec, ctx, t, v, slow)
                 else
                     rec.phase = "active"
                     clearVehicleRefs(rec)
                 end
             elseif rec.phase == "seated" then
-                checkEscortSeat(rec, v, t, slow)
+                Escort.checkEscortSeat(rec, v, t, slow)
             end
         end
     end
 
     local ph = e.phase
-    if ph ~= "abandoning" and ph ~= "parked" and escortWrecked(v) then
+    if ph ~= "abandoning" and ph ~= "parked" and Escort.escortWrecked(v) then
         e.phase, e.phaseAt = "abandoning", t
-        stopEscortCar(v, true)
+        Escort.stopEscortCar(v, true)
         log("escolta: carro destruído/pegando fogo; aliados descem")
         ph = "abandoning"
     end
     if (ph == "following" or ph == "stopping") then
-        local drv = escortDriverRec()
-        if not (drv and drv.phase == "seated") or not escortSpline(e) then
+        local drv = Escort.escortDriverRec()
+        if not (drv and drv.phase == "seated") or not Escort.escortSpline(e) then
             e.phase, e.phaseAt = "abandoning", t
-            stopEscortCar(v, true)
+            Escort.stopEscortCar(v, true)
             log("escolta: sem motorista (ou sem spline); carro largado")
             ph = "abandoning"
         end
     end
 
     if ph == "abandoning" then
-        if slow or t - (e.phaseAt or t) >= CONFIG.EscortAbandonDismountSec then escortDismountAll(t) end
-        if #escortRiders() == 0 then
-            escortRetire(e, "abandonado")
+        if slow or t - (e.phaseAt or t) >= CONFIG.EscortAbandonDismountSec then Escort.escortDismountAll(t) end
+        if #Escort.escortRiders() == 0 then
+            Escort.escortRetire(e, "abandonado")
             S.escortNextSpawnAt = t + CONFIG.EscortRetrySec
         end
         return
@@ -3382,11 +3499,11 @@ local function updateEscort(ctx, t)
 
     if ph == "ready" then
         if not want then
-            e.phase, e.phaseAt = (#escortRiders() > 0) and "unloading" or "parked", t
+            e.phase, e.phaseAt = (#Escort.escortRiders() > 0) and "unloading" or "parked", t
             return
         end
-        escortAssign(ctx, t, v, cands)
-        local drv = escortDriverRec()
+        Escort.escortAssign(ctx, t, v, cands)
+        local drv = Escort.escortDriverRec()
         if drv and drv.phase == "seated" and inSeat(v, drv.seatIndex, drv.char)
             and t - (drv.seatedAt or t) >= CONFIG.EscortDriverSettleSec then
             local walking = false
@@ -3399,7 +3516,7 @@ local function updateEscort(ctx, t)
                 e.repathAt, e.braking, e.progressAt, e.progressLoc, e.farSince, e.stuckTries = 0, nil, nil, nil, nil, 0
                 log("escolta: seguindo o carro do jogador")
             end
-        elseif #cands == 0 and #escortRiders() == 0 and t - (e.phaseAt or t) > CONFIG.EscortIdleParkSec then
+        elseif #cands == 0 and #Escort.escortRiders() == 0 and t - (e.phaseAt or t) > CONFIG.EscortIdleParkSec then
             e.phase, e.phaseAt = "parked", t
         end
         return
@@ -3408,13 +3525,13 @@ local function updateEscort(ctx, t)
     if ph == "following" then
         if not want then
             e.phase, e.phaseAt = "stopping", t
-            e.stopPoint, e.stopDrive = escortStopPoint(eLoc)
+            e.stopPoint, e.stopDrive = Escort.escortStopPoint(eLoc)
             e.repathAt = 0
-            if not e.stopDrive then stopEscortCar(v, false) end
+            if not e.stopDrive then Escort.stopEscortCar(v, false) end
             return
         end
-        escortAssign(ctx, t, v, cands)
-        escortFollowStep(ctx, t, e, v, pv, eLoc)
+        Escort.escortAssign(ctx, t, v, cands)
+        Escort.escortFollowStep(ctx, t, e, v, pv, eLoc)
         return
     end
 
@@ -3428,20 +3545,20 @@ local function updateEscort(ctx, t)
         if not e.stopDrive or dS <= CONFIG.EscortParkRadius
             or dist(eLoc, ctx.playerLoc) <= CONFIG.EscortPlayerClearance
             or t - (e.phaseAt or t) >= CONFIG.EscortStopTimeoutSec then
-            stopEscortCar(v, true)
+            Escort.stopEscortCar(v, true)
             e.phase, e.phaseAt = "unloading", t
             return
         end
         if t >= (e.repathAt or 0) then
             local pts
             if S.lastPvLoc then
-                pts = escortPathPoints(eLoc, S.lastPvLoc, S.lastPvFwd, CONFIG.EscortParkBehind)
+                pts = Escort.escortPathPoints(eLoc, S.lastPvLoc, S.lastPvFwd, CONFIG.EscortParkBehind)
             elseif dS > 300 then
                 pts = { vec(eLoc.X, eLoc.Y, eLoc.Z), sp }
             end
             local limit = dS > 3000 and CONFIG.EscortCruiseSpeed or CONFIG.EscortParkSpeed
-            if not (pts and escortDrive(e, v, pts, limit, false)) then
-                stopEscortCar(v, true)
+            if not (pts and Escort.escortDrive(e, v, pts, limit, false)) then
+                Escort.stopEscortCar(v, true)
                 e.phase, e.phaseAt = "unloading", t
                 return
             end
@@ -3455,8 +3572,8 @@ local function updateEscort(ctx, t)
             e.phase, e.phaseAt = "ready", t
             return
         end
-        if slow then escortDismountAll(t) end
-        if #escortRiders() == 0 then
+        if slow then Escort.escortDismountAll(t) end
+        if #Escort.escortRiders() == 0 then
             e.phase, e.phaseAt = "parked", t
             dbg("escolta: estacionada")
         end
@@ -3464,27 +3581,27 @@ local function updateEscort(ctx, t)
     end
 
     if ph == "parked" then
-        if escortWrecked(v) then escortRetire(e, "carro destruído"); return end
+        if Escort.escortWrecked(v) then Escort.escortRetire(e, "carro destruído"); return end
         if want and #cands > 0 then
             local pvLoc = locOf(pv)
             if pvLoc and dist(eLoc, pvLoc) <= CONFIG.EscortReuseRadius then
                 e.phase, e.phaseAt = "ready", t
                 log("escolta: reusando o carro estacionado")
             else
-                escortRetire(e, "longe demais para reusar")
+                Escort.escortRetire(e, "longe demais para reusar")
             end
             return
         end
-        if not vehicleOccupied(v) and dist(eLoc, ctx.playerLoc) > CONFIG.EscortDespawnDistance
-            and unseen(ctx, v, eLoc) then
-            escortDestroy(e, "vazia, longe e fora da vista")
+        if not Escort.vehicleOccupied(v) and dist(eLoc, ctx.playerLoc) > CONFIG.EscortDespawnDistance
+            and Escort.unseen(ctx, v, eLoc) then
+            Escort.escortDestroy(e, "vazia, longe e fora da vista")
         end
     end
 end
 
 -- Carros largados: somem vazios, fora da vista e longe; o jogador dentro => vira carro dele.
 -- Uma varredura por tag a cada EscortRetiredCheckSec (lista curta; roda até com o módulo inativo).
-local function processEscortRetired(ctx, t)
+function Escort.processEscortRetired(ctx, t)
     local list = S.escortRetired
     if #list == 0 or t < (S.escortRetiredAt or 0) then return end
     S.escortRetiredAt = t + CONFIG.EscortRetiredCheckSec
@@ -3508,8 +3625,8 @@ local function processEscortRetired(ctx, t)
                 table.remove(list, i)
             elseif ctx then
                 local l = locOf(v)
-                if l and not vehicleOccupied(v) and dist(l, ctx.playerLoc) > CONFIG.EscortDespawnDistance
-                    and unseen(ctx, v, l) then
+                if l and not Escort.vehicleOccupied(v) and dist(l, ctx.playerLoc) > CONFIG.EscortDespawnDistance
+                    and Escort.unseen(ctx, v, l) then
                     destroyActor(v)
                     table.remove(list, i)
                     dbg("escolta: carro largado removido")
@@ -3521,22 +3638,22 @@ end
 
 -- clearAll: com mundo válido, freia, destrói o holder e só destrói o carro vazio e fora da vista;
 -- senão vai para os aposentados. Sem mundo, só esquece.
-local function escortTeardown(worldOk)
+function Escort.escortTeardown(worldOk)
     local e = S.escort
     S.escort = nil
     S.escortNeedSince = nil
     if not (worldOk and e) then return end
     if e.spawner ~= nil and isLive(e.spawner, e.spawnerName) then pcall(detachAndDestroySpawner, e.spawner, nil) end
-    local v = escortVehicle(e)
-    if escortSpline(e) then
+    local v = Escort.escortVehicle(e)
+    if Escort.escortSpline(e) then
         if v then pcall(function() if v:IsFollowingSpline() then v:StopFollowingSplinePath() end end) end
         destroyActor(e.holder)
     end
     if not v then return end
-    stopEscortCar(v, true)
+    Escort.stopEscortCar(v, true)
     local ctx = playerContext()
     local l = locOf(v)
-    if ctx and l and not vehicleOccupied(v) and unseen(ctx, v, l) then
+    if ctx and l and not Escort.vehicleOccupied(v) and Escort.unseen(ctx, v, l) then
         destroyActor(v)
     else
         S.escortRetired[#S.escortRetired + 1] = { vehicle = v, addr = e.vehicleAddr, name = e.vehicleName }
@@ -3856,6 +3973,63 @@ local function aggressiveScan(ctx, t)
     end
 end
 
+-- Nível de procurado do MafiaPolice (só leitura de número; nil sem o módulo).
+local function policeWantedLevel()
+    local pol = rawget(_G, "MafiaPolice")
+    if type(pol) ~= "table" then return nil end
+    if type(pol.GetLevel) == "function" then
+        local ok, lv = pcall(pol.GetLevel)
+        if ok and type(lv) == "number" then return lv end
+    end
+    local lv = type(pol.State) == "table" and pol.State.level or nil
+    if type(lv) == "number" then return lv end
+    return nil
+end
+
+-- Confronto com a polícia (bug 2026-11-28: "trocação franca e a gangue não ajuda"): na
+-- postura defensiva a gangue só reagia a tiro de NPC perto do jogador ou a dano nele; quando
+-- o próprio jogador abre fogo, ela esperava a polícia acertá-lo. Com o MafiaPolice no nível
+-- >= PoliceAssistLevel, a gangue engaja o policial vivo mais próximo a até PoliceAssistRadius,
+-- em qualquer postura, a pé (sentado não luta).
+-- O policial está mirando no jogador ou num membro da gangue? Leitura do TargetingComponent
+-- no tick (mesmo padrão de memberEngaged); nunca dentro de callback de hook.
+local function targetsPlayerOrGang(ctx, a)
+    local ctrl = controllerOf(a)
+    if not ctrl then return false end
+    local tc = targetingComponent(ctrl)
+    if not tc then return false end
+    local ok, tgt = pcall(function() return tc:GetTargetActor() end)
+    if not (ok and alive(tgt)) then return false end
+    if sameObj(tgt, ctx.player) then return true end
+    local ad = addrOf(tgt)
+    return ad ~= nil and gangAddrSet()[ad] == true
+end
+
+local function policeAssistScan(ctx, t)
+    if not CONFIG.AutoDefend or not CONFIG.PoliceAssist then return end
+    if gangSize() <= 0 then return end
+    if t < (S.nextPoliceAssistAt or 0) then return end
+    S.nextPoliceAssistAt = t + CONFIG.PoliceAssistScanSec
+    local pv = S.playerVehicle
+    if pv and alive(pv) then return end
+    -- Dois gatilhos: o MafiaPolice procurando o jogador (nível >= PoliceAssistLevel) ou um
+    -- policial NATIVO mirando no jogador/aliado sem nível nenhum (bug 2026-11-28: o policial
+    -- do jogo atacava sozinho com o MafiaPolice em 0 e a regra só olhava o nível).
+    local lv = policeWantedLevel()
+    local wanted = lv ~= nil and lv >= CONFIG.PoliceAssistLevel
+    local accept = nil
+    if not wanted then
+        accept = function(a) return targetsPlayerOrGang(ctx, a) end
+    end
+    local enemy = nearestHostileNPC(ctx, ctx.playerLoc, CONFIG.PoliceAssistRadius, true,
+        CONFIG.PoliceClassWords, accept)
+    if enemy then
+        S.lastThreatAt = t
+        engageEnemy(ctx, enemy, wanted and ("polícia (nível " .. tostring(lv) .. ")")
+            or "policial mirando no jogador/gangue")
+    end
+end
+
 ---------------------------------------------------------------------------
 -- Mundo, órfãos e limpeza
 ---------------------------------------------------------------------------
@@ -3889,6 +4063,7 @@ local function forgetWorld()
     S.callPending = 0
     S.callFail = 0
     S.nextAggressiveAt = 0
+    S.nextPoliceAssistAt = 0
     S.nextNativeDefendAt = 0
     S.nextNativeRestoreAt = nil
     S.lastThreatAt = nil
@@ -3945,7 +4120,7 @@ local function sweepOrphans()
             local ad = addrOf(a)
             if ad and not destroyed[ad] and not known[ad] then
                 if isVehicle(a) then
-                    stopEscortCar(a, true)
+                    Escort.stopEscortCar(a, true)
                     S.escortRetired[#S.escortRetired + 1] = { vehicle = a, addr = ad, name = nameOf(a) }
                     removed = removed + 1
                 else
@@ -3972,7 +4147,7 @@ local function clearAll(reason)
     S.gang = {}
     -- Escolta depois dos aliados (já fora dos bancos) e antes de zerar o conjunto vivo: só some
     -- vazia e fora da vista; senão fica freada nos aposentados.
-    pcall(escortTeardown, worldOk)
+    pcall(Escort.escortTeardown, worldOk)
     if not worldOk then S.escortRetired = {} end
     S.pendingThreats = {}
     S.nativeDefended = {}
@@ -4039,7 +4214,7 @@ local function Tick()
     if not S.swept then sweepOrphans() end
     -- Carros de escolta largados somem quando der, mesmo com o módulo inativo.
     if #S.escortRetired > 0 then
-        local okR, errR = pcall(function() processEscortRetired(playerContext(), now()) end)
+        local okR, errR = pcall(function() Escort.processEscortRetired(playerContext(), now()) end)
         if not okR then log("ERRO nos carros largados: " .. tostring(errR)) end
     end
 
@@ -4079,7 +4254,7 @@ local function Tick()
     else
         S.vehicleStillSince = nil
     end
-    if S.playerVehicle then recordEscortTrail(S.playerVehicle) end
+    if S.playerVehicle then Escort.recordEscortTrail(S.playerVehicle) end
     updateGang(ctx, t)
 
     -- Troca de mundo: repõe os membros do módulo até a contagem anterior (config PersistGang).
@@ -4095,13 +4270,19 @@ local function Tick()
     pollPlayerHealth(ctx, t)
     restoreNatives(t)
     aggressiveScan(ctx, t)
+    policeAssistScan(ctx, t)
     updateVehicle(ctx, t)
-    local okE, errE = pcall(updateEscort, ctx, t)
+    local okE, errE = pcall(Escort.updateEscort, ctx, t)
     if not okE then
         S.lastError = tostring(errE)
         log("ERRO na escolta: " .. tostring(errE))
     end
     for _, rec in ipairs(S.gang) do
+        if rec.char ~= nil and (rec.phase == "active" or rec.phase == "joining" or rec.phase == "seated")
+            and isLive(rec.char, rec.charName) then
+            if not rec.toughApplied then pcall(Toughness.apply, rec) end
+            pcall(Toughness.regen, rec, t)
+        end
         updateCatchUp(rec, ctx, t, S.playerVehicle)
         updateFollow(rec, ctx, t, S.playerVehicle)
     end
@@ -4352,7 +4533,7 @@ local function recruitKey()
         local w = worldCandidateNearby(ctx)
         if w and recruitWorld(w) then return true end
     end
-    toast("Ninguém para recrutar aqui (H chama a gangue)", "info")
+    toast("Ninguém para recrutar aqui: chegue perto de um mafioso e aperte R", "info")
     return false
 end
 
@@ -4377,12 +4558,75 @@ local function dismissKey()
     return false
 end
 
--- H: chama a gangue (spawna os que faltam).
-local function callKey()
-    local ok, why = CallGang()
-    if not ok and why and why ~= "cheia" and why ~= "pausado/menu/input bloqueado" then
-        toast("Não dá para chamar agora: " .. tostring(why), "info")
+-- H: reúne a gangue (decisão do usuário 2026-11-28). Não cria ninguém: quem já foi recrutado e
+-- está a mais de RegroupMinDistance reaparece ATRÁS do jogador (ou do carro parado), pelos
+-- mesmos pontos do catch-up (teleportCandidates/teleportBeside, fora da frente e da vista
+-- quando possível), e vem correndo pelo follow. Sentado/embarcando/saindo não é mexido.
+local function RegroupGang()
+    local ctx = playerContext()
+    if not ctx then return false, "sem jogador" end
+    if gamePaused() or menuOpen() or playerBlocked(ctx.pc) then
+        return false, "pausado/menu/input bloqueado"
     end
+    if not S.enabled then return false, "desligado" end
+    if not modeAllowed() then return false, "modo inativo" end
+    if not playerAlive(ctx.player) then return false, "jogador morto" end
+    if #S.gang > 0 then pcall(refreshLive) end
+    if gangSize() <= 0 then
+        toast("Gangue vazia: chegue perto de um mafioso e aperte R", "info")
+        return false, "vazia"
+    end
+    local pv = S.playerVehicle
+    if pv and alive(pv) then
+        local sp = vehicleSpeed(pv)
+        if not (sp and sp < CONFIG.VehicleMaxSpeed) then
+            toast("Pare o carro para reunir a gangue", "info")
+            return false, "carro andando"
+        end
+    else
+        pv = nil
+    end
+    -- Âncora: o carro parado ou o próprio jogador (a direção "atrás" vem do ator).
+    local anchor = pv or ctx.player
+    local target = pv and locOf(pv) or ctx.playerLoc
+    if not target then return false, "sem posição" end
+    local moved, near = 0, 0
+    for _, rec in ipairs(S.gang) do
+        local ph = rec.phase
+        local ch = rec.char
+        if (ph == "active" or ph == "joining") and ch and isLive(ch, rec.charName) and charAlive(ch) then
+            local l = locOf(ch)
+            if l and dist(l, target) > CONFIG.RegroupMinDistance then
+                if teleportBeside(rec, ctx, target, anchor) then
+                    moved = moved + 1
+                    rec.phase = "active"
+                    rec.farSince = nil
+                    rec.stopped = false
+                    rec.lastOrderAt = nil
+                    rec.stuckAt, rec.stuckDist = nil, nil
+                    S.stats.teleports = (S.stats.teleports or 0) + 1
+                end
+            else
+                near = near + 1
+            end
+        end
+    end
+    if moved > 0 then
+        toast("Gangue reunida (" .. moved .. ")", "success")
+        log("H: " .. moved .. " aliado(s) reunido(s) atrás do jogador")
+        emit("gang_called", { count = moved })
+        return true, moved
+    end
+    if near > 0 then
+        toast("A gangue já está por perto", "info")
+        return false, "perto"
+    end
+    toast("Não deu para reunir agora (sem lugar livre atrás de você)", "info")
+    return false, "sem ponto"
+end
+
+local function callKey()
+    local ok = RegroupGang()
     return ok
 end
 
@@ -4543,6 +4787,9 @@ do
                     function() return CONFIG.Vehicle end, setVehicle),
                 boolOpt("escort_car", "Carro de escolta",
                     function() return CONFIG.EscortCar end, setEscortCar),
+                boolOpt("toughness", "Aliados resistentes",
+                    function() return CONFIG.Toughness end,
+                    function(v) CONFIG.Toughness = v == true end),
                 boolOpt("catch_up", "Alcançar o jogador (teleporte)",
                     function() return CONFIG.CatchUp end, setCatchUp),
                 boolOpt("world_recruit", "Recrutar NPCs do mundo",
@@ -4626,6 +4873,6 @@ if not _G.MAFIAALLIES_TEST_MODE then
     _G.MAFIAALLIES_loop = handle
 end
 
-log("carregado (" .. (S.enabled and "ligado" or "desligado") .. "; R recruta, H chama, X dispensa; menu F12)"
+log("carregado (" .. (S.enabled and "ligado" or "desligado") .. "; R recruta, H reúne, X dispensa; menu F12)"
     .. (_G.MAFIAALLIES_TEST_MODE and " (modo de teste: sem loop/menu/tecla)" or ""))
 

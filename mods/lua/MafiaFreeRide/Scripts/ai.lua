@@ -447,6 +447,18 @@ local function isProtected(actor, className)
     return not okTags  -- error("protegido") marca a tag protegida; outro erro é conservador
 end
 
+-- Membro da gangue do MafiaAllies (classe BP_Bandit_*, aliado do jogador): nunca é agente
+-- daqui. Bug 2026-11-28: o aliado segue e vê o jogador o tempo todo, contava como "contato", e
+-- a reaquisição chamava SetAgentToFullyAwareForTarget(aliado, JOGADOR), trocando o alvo de
+-- combate dele (o policial) pelo jogador amigo; a busca ainda o mandava para a LKP do jogador.
+-- Tag de ator (mesmo padrão do MafiaCivilianCombat), não global de outro mod.
+local function isGangMember(actor)
+    local ok, r = pcall(function()
+        return actor:ActorHasTag(FName("MafiaAlliesMember")) or actor:ActorHasTag(FName("MafiaAllies"))
+    end)
+    return ok and r == true
+end
+
 local function wantedClass(className)
     if type(className) ~= "string" then return false end
     return className:find("Carabinieri", 1, true) ~= nil
@@ -481,7 +493,7 @@ local function scanAgents()
         local actor = (type(e) == "userdata" and e.get) and e:get() or e
         if alive(actor) and charAlive(actor) then
             local cname = classOf(actor)
-            if wantedClass(cname) and not isProtected(actor, cname) then
+            if wantedClass(cname) and not isProtected(actor, cname) and not isGangMember(actor) then
                 local c = controllerOf(actor)
                 if c and not isPlayerController(c) then
                     local addr = addrOf(actor)
