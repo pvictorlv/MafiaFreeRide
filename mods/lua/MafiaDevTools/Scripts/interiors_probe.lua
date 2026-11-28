@@ -266,7 +266,8 @@ local unlocked = {}   -- nome -> true enquanto o vigia reaplica
 local watching = false
 
 local function watchLoop()
-    ExecuteWithDelay(REAPPLY_MS, function()
+    -- game thread: ExecuteWithDelay roda na thread async e corrompe o heap Lua (crash 28/11 18:22)
+    ExecuteInGameThreadWithDelay(REAPPLY_MS, function()
         ExecuteInGameThread(function()
             local any = false
             for name in pairs(unlocked) do
@@ -432,7 +433,7 @@ local function onInteractionEvent(label, ctx)
     log(string.format("%s: %s, dono %s", label, classNameOf(it), okO and classNameOf(owner) or "?"))
     if before then
         local b = { X = before.X, Y = before.Y, Z = before.Z }
-        ExecuteWithDelay(2000, function()
+        ExecuteInGameThreadWithDelay(2000, function()
             ExecuteInGameThread(function()
                 local p2 = UEHelpers.GetPlayer()
                 if not valid(p2) then return end

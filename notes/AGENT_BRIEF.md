@@ -138,6 +138,12 @@ guardados de iterações anteriores (atores podem ter sido destruídos).
   "RECUSADO..." Para comandos que não tocam no mundo, inclua o texto `--menu-ok` em qualquer lugar do
   código (por exemplo como comentário no fim; não como primeiro argumento do bridge.py).
 - Todo comando executado é registrado em `E:\MafiaTOC-Modding\bridge\exec.log` antes de rodar.
+- **2026-11-28 18:22 (e 12:24, e provavelmente 27/11 15:41): heap Lua corrompido por thread
+  async.** O minidump mostrou uma thread `update_async` executando Lua (`ExecuteWithDelay` →
+  `ExecuteInGameThread` → `luaL_ref`) enquanto o game thread crashava num `lua_rawget`.
+  **Proibido `ExecuteWithDelay`, `ExecuteAsync` e `LoopAsync`**, inclusive como atraso antes de
+  `ExecuteInGameThread`; use `ExecuteInGameThreadWithDelay`/`LoopInGameThreadWithDelay`.
+  Nota: `notes/crash-2026-11-28-1822.md`.
 - Depois de um crash o jogo volta para o menu e o usuário precisa entrar no Free Ride de novo:
   cada crash custa tempo dele. Toda escrita no estado do jogo deve ser precedida de uma leitura que
   confirme tipos e valores.

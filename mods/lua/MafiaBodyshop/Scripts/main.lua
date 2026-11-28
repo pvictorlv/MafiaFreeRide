@@ -9,16 +9,20 @@
 -- CONFIG.SHOPS, o jogador desce e o prompt "E — OFICINA" abre o painel. Com o painel aberto, uma
 -- câmera cinematográfica orbita o carro (CONFIG.CAMERA) e volta ao jogador ao fechar. O G "em
 -- qualquer lugar" continua como "oficina móvel" (opção do F12), desligado quando há oficinas.
--- Abas: PINTURA (cores externas + liveries), INTERIOR, MOTOR (potência/torque, estágios),
---       PLACA (presets seguros + cores da paleta), CAPOTA (só se o modelo tiver capota),
---       CARROS SALVOS (registro local: aplicar, trazer, salvar, apagar) e RODAS (só aparece
---       depois que TestWheels provar, ao vivo, uma troca de mesh; ver notes/bodyshop.md).
+-- Abas (ordem fixa; cada uma só aparece se o carro suportar):
+--   PINTURA (cores externas + liveries), INTERIOR, ARO e PNEU (SetStaticMesh nos componentes
+--   WheelMesh*/Tire*), PEÇAS (esconder/mostrar peças de enfeite do UH13VehicleParts), KIT (troca
+--   de mesh das peças por modelo, CONFIG.KITS), ACESSÓRIOS (StaticMeshComponent novo preso ao
+--   carro, só encaixes conferidos em CONFIG.ACCESSORIES), MOTOR (potência/torque, estágios),
+--   DESEMPENHO (SetUpgradeState: multiplicadores por categoria e nível), PLACA, CAPOTA e
+--   CARROS SALVOS. Tudo provado ao vivo em 2026-11-28 (notes/bodyshop.md, "Peças estilo Benny's").
 --
--- Persistência (decisão do usuário, 2026-11-27): registro LOCAL em
---   <MafiaFreeRide>/bodyshop_saved.json  (ou _G.MAFIABODYSHOP_SAVE_PATH nos testes)
--- NUNCA toca em save/missão/entitlements. A garagem nativa do jogo não tem API para guardar um
--- carro por Lua (pesquisa read-only, 2026-11-27); StoreInNativeGarage é um stub honesto que
--- devolve false + motivo, com ponto de delegação opcional para _G.MafiaGarage se um dia existir.
+-- Persistência (2026-11-28): a aba CARROS SALVOS (agora "GARAGEM") é a MafiaGarage, uma fonte
+-- só de carros salvos. O bodyshop fornece CaptureLook/ApplyLook (visual completo) e a garagem
+-- guarda os registros. O <MafiaFreeRide>/bodyshop_saved.json antigo (ou
+-- _G.MAFIABODYSHOP_SAVE_PATH nos testes) só é lido: a garagem importa os registros uma vez e o
+-- arquivo fica como cópia de segurança. NUNCA toca em save/missão/entitlements.
+-- StoreInNativeGarage(v) delega para MafiaGarage.Store.
 --
 -- Integrações (todas opcionais, resolvidas na hora):
 --   _G.MafiaEconomy        GetMoney / TrySpend / AddMoney  (sem ele, a cobrança é ignorada)
@@ -130,8 +134,15 @@ local CONFIG = {
         interior = 100,
         plate = 80,
         roof = 80,
-        wheels = 250,              -- só usado quando a aba RODAS existir (prova ao vivo)
+        rim = 200,                 -- ARO (cada troca; "De série" é grátis)
+        tire = 120,                -- PNEU
+        part = 50,                 -- PEÇAS (remover ou recolocar)
+        kit = 600,                 -- KIT
+        accessory = 180,           -- ACESSÓRIOS (instalar; remover é grátis)
     },
+    -- DESEMPENHO: preço por nível (1..3; o nível 0 "Série" é grátis), vezes PERF_PRICE_MULT.
+    PERF_PRICES = { 300, 700, 1200 },
+    PERF_PRICE_MULT = 1.0,         -- data-driven: [bodyshop] perf_price_mult
     -- Estágios de motor: multiplicador aplicado em PowerMax/TorqueMax/TorqueMin.
     -- O valor 1 é o original; o preço do estágio 1..3 está em ENGINE_PRICES.
     ENGINE_MULTS = { 1.0, 1.12, 1.25, 1.40 },
@@ -154,8 +165,13 @@ local CONFIG = {
         price_interior = { 50, 100, 150, 200 },
         price_plate = { 0, 25, 50, 80 },
         price_roof = { 0, 25, 50, 80 },
-        price_wheels = { 100, 250, 400 },
+        price_rim = { 100, 200, 300, 500 },
+        price_tire = { 60, 120, 200, 300 },
+        price_part = { 0, 25, 50, 100 },
+        price_kit = { 300, 600, 1000, 1500 },
+        price_accessory = { 100, 180, 300, 500 },
         engine_price_mult = { 0.5, 1.0, 1.5, 2.0 },
+        perf_price_mult = { 0.5, 1.0, 1.5, 2.0 },
         confirm_above = { 0, 100, 300, 500, 1000 },
     },
 
@@ -172,16 +188,112 @@ local CONFIG = {
         { name = "Preta", label = T("Letras pretas", "Black letters"), color = { R = 0.149, G = 0.149, B = 0.149, A = 1 } },   -- Brand_Black
     },
 
-    -- RODAS: nomes de componentes vistos nos dumps (BP_CelesteMark2_b: WheelMeshFL/FR/BL/BR;
-    -- BP_BaseCar: Wheel_BR_MB). A descoberta é feita por tentativa + IsA(StaticMeshComponent).
-    WHEEL_COMPONENT_NAMES = {
-        "WheelMeshFL", "WheelMeshFR", "WheelMeshBL", "WheelMeshBR",
-        "Wheel_FL_MB", "Wheel_FR_MB", "Wheel_BL_MB", "Wheel_BR_MB",
+    -- ARO / PNEU (provado ao vivo 2026-11-28): StaticMeshComponent por nome no carro, troca por
+    -- SetStaticMesh. Os caminhos respeitam a caixa real do asset (SM_Disc_01 x SM_disc_02).
+    -- verify = true: o asset não foi conferido visualmente; a linha só aparece se carregar.
+    RIM_COMPONENTS = { "WheelMeshFL", "WheelMeshFR", "WheelMeshBL", "WheelMeshBR" },
+    TIRE_COMPONENTS = { "TireFL", "TireFR", "TireBL", "TireBR" },
+    RIMS = {
+        { id = "SM_Disc_01", label = T("Madeira clássica", "Classic wood"),
+          mesh = "/Game/Nero/Vehicles/_Universal/Parts/Wheels/SM_Disc_01.SM_Disc_01" },
+        { id = "SM_disc_02", label = T("Madeira robusta", "Sturdy wood"),
+          mesh = "/Game/Nero/Vehicles/_Universal/Parts/Wheels/SM_disc_02.SM_disc_02" },
+        { id = "SM_disc_03", label = T("Madeira leve", "Light wood"),
+          mesh = "/Game/Nero/Vehicles/_Universal/Parts/Wheels/SM_disc_03.SM_disc_03" },
+        { id = "SM_disc_04", label = T("Madeira fina", "Slim wood"),
+          mesh = "/Game/Nero/Vehicles/_Universal/Parts/Wheels/SM_disc_04.SM_disc_04" },
+        { id = "SM_disc_05", label = T("Arame", "Wire"),
+          mesh = "/Game/Nero/Vehicles/_Universal/Parts/Wheels/SM_disc_05.SM_disc_05" },
+        { id = "SM_disc_06", label = T("Arame reforçado", "Reinforced wire"),
+          mesh = "/Game/Nero/Vehicles/_Universal/Parts/Wheels/SM_disc_06.SM_disc_06" },
+        { id = "SM_Disc_07", label = T("Disco fechado", "Closed disc"),
+          mesh = "/Game/Nero/Vehicles/_Universal/Parts/Wheels/SM_Disc_07.SM_Disc_07" },
     },
-    -- Candidato para o caminho A do TestWheels (roda universal citada pelo coordenador em
-    -- 2026-11-27). Não foi verificado neste workspace: loadStaticMesh valida LoadAsset + IsA e,
-    -- se não existir, o teste cai na troca entre meshes distintos do próprio modelo.
-    WHEEL_TEST_MESH_PATH = "/Game/Nero/Vehicles/_Universal/Parts/Wheels/SM_Disc_01.SM_Disc_01",
+    TIRES = {
+        { id = "SM_Tire_01", label = T("Pneu de rua", "Street tire"),
+          mesh = "/Game/Nero/Vehicles/_Universal/Parts/Wheels/SM_Tire_01.SM_Tire_01" },
+        { id = "SM_tire_offroad", label = T("Pneu de terra", "Dirt tire"),
+          mesh = "/Game/Nero/Vehicles/_Universal/Parts/Wheels/SM_tire_offroad.SM_tire_offroad" },
+        { id = "SM_tire_02", label = T("Pneu largo", "Wide tire"), verify = true,
+          mesh = "/Game/Nero/Vehicles/_Universal/parts/Wheels/SM_tire_02.SM_tire_02" },
+    },
+
+    -- PEÇAS: peças externas (GetExternalParts) que podem sair. Casamento por substring do nome do
+    -- componente em minúsculas; PART_DENY vence PART_ALLOW (faróis/luzes funcionais, portas, escape).
+    PART_ALLOW = { "lantern", "mirror", "horn", "windowframe", "crank", "oil_canister",
+                   "backupwheel", "spare", "rack", "luggage", "logo" },
+    PART_DENY = { "light_", "headlight", "door", "exhaust", "exshaust" },
+    -- Nome amigável: primeira entrada cujo padrão aparece no nome (minúsculas). Repetidos ganham " 2".
+    PART_LABELS = {
+        { "lantern_r", T("Lanterna direita", "Right lantern") },
+        { "lantern_l", T("Lanterna esquerda", "Left lantern") },
+        { "lantern", T("Lanterna", "Lantern") },
+        { "mirrorr", T("Retrovisor direito", "Right mirror") },
+        { "mirror_r", T("Retrovisor direito", "Right mirror") },
+        { "mirrorl", T("Retrovisor esquerdo", "Left mirror") },
+        { "mirror_l", T("Retrovisor esquerdo", "Left mirror") },
+        { "mirror", T("Retrovisor", "Mirror") },
+        { "windowframe2", T("Para-brisa (peça 2)", "Windshield (part 2)") },
+        { "windowframe", T("Para-brisa", "Windshield") },
+        { "horn", T("Buzina", "Horn") },
+        { "crank", T("Manivela", "Crank") },
+        { "oil_canister", T("Galão de óleo", "Oil canister") },
+        { "backupwheel", T("Estepe", "Spare wheel") },
+        { "spare", T("Estepe", "Spare wheel") },
+        { "rack", T("Bagageiro", "Rack") },
+        { "luggage", T("Bagagem", "Luggage") },
+        { "logo", T("Emblema", "Badge") },
+    },
+
+    -- KIT: por chave curta do modelo (modelKeyOf: "BP_CelesteMark2_C" -> "CelesteMark2").
+    -- parts = lista { part = nome do componente (FindPartComponentByName), mesh = caminho completo }.
+    -- "De série" devolve os meshes originais de todas as peças citadas pelos kits do modelo.
+    KITS = {
+        CelesteMark2 = {
+            { id = "corrida", label = T("Kit Corrida", "Race kit"), parts = {
+                { part = "part_backupwheel", mesh = "/Game/Nero/Vehicles/CelesteMark2/Parts/bonus/SM_CelesteMark2_bonus_BackupWheel.SM_CelesteMark2_bonus_BackupWheel" },
+                { part = "part_Horn", mesh = "/Game/Nero/Vehicles/CelesteMark2/Parts/bonus/SM_CelesteMark2_bonus_horn.SM_CelesteMark2_bonus_horn" },
+                { part = "part_mirror", mesh = "/Game/Nero/Vehicles/CelesteMark2/Parts/bonus/SM_CelesteMark2_bonus_mirror_l.SM_CelesteMark2_bonus_mirror_l" },
+                { part = "part_Crank", mesh = "/Game/Nero/Vehicles/CelesteMark2/Parts/bonus/SM_Celestemark2_bonus_crank.SM_Celestemark2_bonus_crank" },
+                { part = "SM_CelesteMark2_FuelTank", mesh = "/Game/Nero/Vehicles/CelesteMark2/Parts/bonus/SM_CelesteMark2_bonus_fuel_tank.SM_CelesteMark2_bonus_fuel_tank" },
+                { part = "Part_Light_bl", mesh = "/Game/Nero/Vehicles/CelesteMark2/Parts/bonus/SM_CelesteMark2_bonus_light_bl.SM_CelesteMark2_bonus_light_bl" },
+                { part = "Part_Light_br", mesh = "/Game/Nero/Vehicles/CelesteMark2/Parts/bonus/SM_CelesteMark2_bonus_light_br.SM_CelesteMark2_bonus_light_br" },
+            } },
+        },
+    },
+
+    -- ACESSÓRIOS: mesh de outro carro preso como StaticMeshComponent novo (sem colisão).
+    -- fits[modelo] = transform relativo à raiz do carro (cm/graus). SÓ encaixes conferidos ao vivo.
+    ACCESSORIES = {
+        { id = "estepe_traseiro", label = T("Estepe traseiro", "Rear spare wheel"),
+          mesh = "/Game/Nero/Vehicles/CelesteMark2/Parts/SM_CelesteMark2_BackupWheel.SM_CelesteMark2_BackupWheel",
+          -- Conferido ao vivo 2026-11-28: Z=80 flutuava acima da carroceria; Z=35 encosta na traseira.
+          fits = { Dufort30 = { X = -220, Y = 0, Z = 35, Pitch = 0, Yaw = 90, Roll = 0 } } },
+    },
+    ACCESSORY_TAG_PREFIX = "MafiaBodyshopAcc:",
+
+    -- DESEMPENHO: FH13VehicleUpgradeState (22 floats). Multiplicadores sobre a base do carro
+    -- (1.0 = de série); PERF_ADDITIVE soma sobre 0.0. Sem getter: o módulo guarda os níveis e
+    -- sempre manda a struct inteira. Cada categoria: fields[campo] = { nível1, nível2, nível3 }.
+    PERF_FIELDS = { "VehicleMass", "VehicleInertia", "VehicleDrag", "AssistStrength", "DriveTorque",
+        "DriveRevs", "DriveBrake", "DriveInertia", "ShiftTime", "FinalGear", "SuspLength", "SuspSpring",
+        "SuspDamping", "SuspSwayBarAdd", "WheelGrip", "WheelBrake", "SteeringResponse",
+        "ControlsResponse", "ImpactThreshold", "ImpactDamage", "WeaponDamage", "ImpactDeform" },
+    PERF_ADDITIVE = { SuspSwayBarAdd = true },
+    PERF_LEVEL_NAMES = { T("Série", "Stock"), T("Nível I", "Level I"), T("Nível II", "Level II"), T("Nível III", "Level III") },
+    PERF_CATEGORIES = {
+        { id = "brakes", label = T("Freios", "Brakes"),
+          fields = { DriveBrake = { 1.15, 1.30, 1.50 }, WheelBrake = { 1.15, 1.30, 1.50 } } },
+        { id = "suspension", label = T("Suspensão", "Suspension"),
+          fields = { SuspSpring = { 1.15, 1.30, 1.50 }, SuspDamping = { 1.15, 1.30, 1.50 } } },
+        { id = "grip", label = T("Aderência", "Grip"),
+          fields = { WheelGrip = { 1.10, 1.20, 1.30 } } },
+        { id = "gearbox", label = T("Câmbio", "Gearbox"),
+          fields = { ShiftTime = { 0.85, 0.70, 0.55 } } },
+        { id = "armor", label = T("Blindagem", "Armor"),
+          fields = { ImpactDamage = { 0.80, 0.60, 0.40 }, WeaponDamage = { 0.80, 0.60, 0.40 },
+                     ImpactDeform = { 0.80, 0.60, 0.40 } } },
+    },
 
     -- Aparência da UI (UMG montado em código). Tokens da UI nativa (notes/ui-native-impl.md);
     -- com o MafiaUI carregado a fonte/tamanho também são os do jogo.
@@ -197,16 +309,23 @@ local CONFIG = {
     FOOTER = T("Cima/baixo escolher   ·   esq./dir. aba   ·   Enter aplicar   ·   Esc fechar",
         "Up/down select   ·   left/right tab   ·   Enter apply   ·   Esc close"),
     TAB_HINTS = {
-        engine = T("Vale nesta sessão. Para guardar o estágio, salve o carro em CARROS SALVOS.",
-            "Lasts this session. To keep the stage, save the car under SAVED CARS."),
+        engine = T("Vale nesta sessão. Para guardar o estágio, registre o carro na aba GARAGEM.",
+            "Lasts this session. To keep the stage, register the car in the GARAGE tab."),
         plate = T("A placa é aplicada na hora; as cores são da paleta do jogo.",
             "The plate is applied at once; the colors come from the game's palette."),
         roof = T("A capota abre e fecha no próprio carro.", "The roof opens and closes on the car itself."),
-        saved = T("Aplicar usa o estado pago. Salvar guarda pintura, placa, capota e motor.",
-            "Apply uses the paid state. Save keeps paint, plate, roof and engine."),
-        wheels = T("Rodas validadas no teste ao vivo; restaurar volta às de série.",
-            "Wheels validated in the live test; restoring goes back to stock."),
+        saved = T("Esta aba é a garagem: registrar guarda pintura, peças, placa, capota, motor e desempenho.",
+            "This tab is the garage: registering keeps paint, parts, plate, roof, engine and performance."),
+        rim = T("\"De série\" volta ao aro com que o carro chegou.", "\"Stock\" goes back to the rims the car came with."),
+        tire = T("\"De série\" volta ao pneu com que o carro chegou.", "\"Stock\" goes back to the tires the car came with."),
+        parts = T("Tira ou recoloca peças de enfeite. Faróis, portas e escape ficam.",
+            "Removes or refits trim parts. Lights, doors and exhaust stay."),
+        kit = T("Troca as peças do carro pelas de um kit do próprio modelo.", "Swaps the car's parts for a kit made for this model."),
+        acc = T("Peças de outros modelos, só onde o encaixe foi conferido.", "Parts from other models, only where the fit was checked."),
+        perf = T("Muda a direção, não o visual. Vale na sessão; salve o carro para guardar.",
+            "Changes the handling, not the looks. Lasts this session; save the car to keep it."),
     },
+    MAX_VISIBLE_TABS = 6,          -- abas mostradas de uma vez na barra (janela em volta da atual)
 
     SPAWN_DISTANCE_M = 8.0,        -- distância à frente do jogador para trazer um carro salvo
 
@@ -331,6 +450,7 @@ local P = {
     dtLib = "/Script/Engine.Default__DataTableFunctionLibrary",
     subsysLib = "/Script/Engine.Default__SubsystemBlueprintLibrary",
     missionSubsys = "/Script/H13MissionSystem.H13MissionSubsystem",
+    kml = "/Script/Engine.Default__KismetMathLibrary",
 }
 
 local function fnameString(x)
@@ -387,9 +507,13 @@ local function applySettings()
     CONFIG.PRICES.interior = nonNegative(setting("price_interior", CONFIG.PRICES.interior), CONFIG.PRICES.interior)
     CONFIG.PRICES.plate = nonNegative(setting("price_plate", CONFIG.PRICES.plate), CONFIG.PRICES.plate)
     CONFIG.PRICES.roof = nonNegative(setting("price_roof", CONFIG.PRICES.roof), CONFIG.PRICES.roof)
-    CONFIG.PRICES.wheels = nonNegative(setting("price_wheels", CONFIG.PRICES.wheels), CONFIG.PRICES.wheels)
+    for _, k in ipairs({ "rim", "tire", "part", "kit", "accessory" }) do
+        CONFIG.PRICES[k] = nonNegative(setting("price_" .. k, CONFIG.PRICES[k]), CONFIG.PRICES[k])
+    end
     local mult = setting("engine_price_mult", CONFIG.ENGINE_PRICE_MULT)
     if tonumber(mult) and tonumber(mult) > 0 then CONFIG.ENGINE_PRICE_MULT = tonumber(mult) end
+    local pmult = setting("perf_price_mult", CONFIG.PERF_PRICE_MULT)
+    if tonumber(pmult) and tonumber(pmult) > 0 then CONFIG.PERF_PRICE_MULT = tonumber(pmult) end
     CONFIG.CONFIRM_ABOVE = nonNegative(setting("confirm_above", CONFIG.CONFIRM_ABOVE), CONFIG.CONFIRM_ABOVE)
     -- Sem oficinas cadastradas o G continua sendo o único jeito de abrir (modo antigo).
     CONFIG.MOBILE = setting("mobile", #CONFIG.SHOPS == 0) == true
@@ -400,6 +524,69 @@ local function engineStagePrice(stage)
     if stage == 0 then return 0 end
     local base = CONFIG.ENGINE_PRICES[stage] or 0
     return math.floor(base * (CONFIG.ENGINE_PRICE_MULT or 1.0) + 0.5)
+end
+
+-- Funções novas de 2026-11-28 (peças/desempenho) vivem nesta tabela: o chunk principal já
+-- estava perto do limite de 200 variáveis locais do Lua.
+local PX = {}
+
+function PX.perfLevelPrice(level)
+    if not level or level <= 0 then return 0 end
+    local base = CONFIG.PERF_PRICES[level] or 0
+    return math.floor(base * (CONFIG.PERF_PRICE_MULT or 1.0) + 0.5)
+end
+
+function PX.perfMaxLevel()
+    return #CONFIG.PERF_LEVEL_NAMES - 1
+end
+
+--- Monta a FH13VehicleUpgradeState inteira (22 floats) a partir dos níveis por categoria.
+--- Puro (sem UObject): campos multiplicam a partir de 1.0, PERF_ADDITIVE soma a partir de 0.0;
+--- duas categorias no mesmo campo se compõem. Nível 0 ou categoria desconhecida não mexe.
+---@param levels table|nil { [categoria] = nível 0..3 }
+---@return table struct pronta para SetUpgradeState
+function PX.composeUpgrade(levels)
+    local st = {}
+    for _, f in ipairs(CONFIG.PERF_FIELDS) do
+        st[f] = CONFIG.PERF_ADDITIVE[f] and 0.0 or 1.0
+    end
+    if type(levels) ~= "table" then return st end
+    for _, cat in ipairs(CONFIG.PERF_CATEGORIES) do
+        local lvl = tonumber(levels[cat.id]) or 0
+        if lvl > 0 then
+            for field, vals in pairs(cat.fields) do
+                local val = vals[math.min(math.floor(lvl), #vals)]
+                if type(val) == "number" and st[field] ~= nil then
+                    if CONFIG.PERF_ADDITIVE[field] then st[field] = st[field] + val
+                    else st[field] = st[field] * val end
+                end
+            end
+        end
+    end
+    return st
+end
+
+--- Normaliza { categoria = nível } (registro/estado): só categorias conhecidas, 0..max inteiro.
+function PX.normalizePerf(t)
+    if type(t) ~= "table" then return nil end
+    local out = {}
+    for _, cat in ipairs(CONFIG.PERF_CATEGORIES) do
+        local n = tonumber(t[cat.id])
+        if n then
+            n = math.max(0, math.min(PX.perfMaxLevel(), math.floor(n)))
+            if n > 0 then out[cat.id] = n end
+        end
+    end
+    return out
+end
+
+function PX.stringList(t)
+    if type(t) ~= "table" then return nil end
+    local out, seen = {}, {}
+    for _, s in ipairs(t) do
+        if type(s) == "string" and s ~= "" and not seen[s] then seen[s] = true; out[#out + 1] = s end
+    end
+    return out
 end
 
 local function fmtMoney(n)
@@ -415,8 +602,12 @@ end
 --   S.tabs = { {id, name, rows={...}}, ... }; rows = {kind, value, label, price, ...}
 --   S.original = snapshot do carro pago; S.pending = prévia ainda não paga
 --   S.engineByCar[chave] = { base = {PowerMax,...}, stage = n }  (persiste entre aberturas)
---   S.saved = registros locais; S.savedNextId = próximo id
---   S.wheelsProven = só true depois de TestWheels constatar mudança real de mesh (sessão)
+--   S.saved = registros ANTIGOS do bodyshop_saved.json (só leitura, importados pela garagem)
+--   S.modsByCar[chave] = estado PAGO das peças, por carro, na sessão (mesma chave do motor):
+--     { stock = { wheels = {comp=caminho}, kit = {peça=caminho} }, rim, tire, kit ("stock"|id),
+--       hidden = {comp=true}, acc = {id=true}, accComps = {id={obj,addr}}, perf = {cat=nível} }
+--     Necessário porque UpgradeState e os componentes adicionados não têm leitura de volta.
+--     S.original.mods aponta para a mesma tabela enquanto o painel está aberto.
 ---------------------------------------------------------------------------
 local S = rawget(_G, "MAFIABODYSHOP_S")
 if type(S) ~= "table" then
@@ -434,6 +625,9 @@ if type(S) ~= "table" then
 end
 S.sel = S.sel or {}
 S.engineByCar = S.engineByCar or {}
+S.modsByCar = S.modsByCar or {}
+-- Restos da aba RODAS antiga (TestWheels): a prova guardava refs de mesh; descarta na recarga.
+S.wheelsProven, S.wheelProof = nil, nil
 S.saved = S.saved or {}
 S.savedNextId = S.savedNextId or 1
 S.pending = S.pending or {}
@@ -441,6 +635,8 @@ S.confirming = false
 S.inlineConfirm = nil
 
 local close, render -- definidos mais abaixo (usados por openFor/render/refreshTabs)
+local revertAllPending -- definido junto da prévia (usado por applySavedToCurrent)
+local refreshTabs -- definido depois do render (usado por finishCommit)
 
 ---------------------------------------------------------------------------
 -- JSON mínimo (o UE4SS não traz biblioteca JSON). Mesmo formato local já usado no workspace
@@ -572,13 +768,16 @@ do
 end
 
 ---------------------------------------------------------------------------
--- Persistência do registro local: bodyshop_saved.json
+-- Registro ANTIGO: bodyshop_saved.json (só leitura desde 2026-11-28). A aba CARROS SALVOS
+-- agora é a garagem (MafiaGarage); este arquivo é lido para a importação única da garagem
+-- (PX.legacySaved) e fica no disco como cópia de segurança. Formato:
 --   { schema=1, nextId=n, cars={ {id, name, model, modelClass, exterior, interior, livery,
 --     plate={l1..l4,color}, engineStage, roof, dirt, mud, rust, burn, wetness, spawner,
---     savedAt}, ... } }
+--     savedAt, rim?, tire?, kit? ("stock"|id), hiddenParts? [comp], accessories? [id],
+--     perf? {cat=nível}}, ... } }
+-- Os campos com ? são de 2026-11-28: ausentes (registro antigo) = aquele aspecto não é tocado.
 -- Nunca usa endereço de ator como chave: o id é numérico e o modelo é o caminho da classe.
--- Escrita atômica (.tmp -> .bak -> arquivo); arquivo ilegível vira .corrupt-<data> e o registro
--- recomeça vazio, sem crash.
+-- Arquivo ilegível vira .corrupt-<data> e o registro antigo fica vazio, sem crash.
 ---------------------------------------------------------------------------
 local function scriptDir()
     local src = debug.getinfo(1, "S").source
@@ -648,6 +847,13 @@ local function normalizeRecord(r)
         burn = num(r.burn, 0), wetness = num(r.wetness, 0),
         spawner = type(r.spawner) == "string" and r.spawner or "",
         savedAt = type(r.savedAt) == "string" and r.savedAt or "",
+        -- Opcionais (nil = registro antigo; o aspecto fica como está no carro de destino).
+        rim = (type(r.rim) == "string" and r.rim ~= "") and r.rim or nil,
+        tire = (type(r.tire) == "string" and r.tire ~= "") and r.tire or nil,
+        kit = (type(r.kit) == "string" and r.kit ~= "") and r.kit or nil,
+        hiddenParts = PX.stringList(r.hiddenParts),
+        accessories = PX.stringList(r.accessories),
+        perf = PX.normalizePerf(r.perf),
     }
 end
 
@@ -675,33 +881,6 @@ local function loadRegistry()
     end
     S.saved, S.savedNextId = {}, 1
     log("sem registro salvo: começando vazio (" .. path .. ")")
-end
-
-local function saveRegistry()
-    if rawget(_G, "MAFIABODYSHOP_TEST_MODE") and type(rawget(_G, "MAFIABODYSHOP_SAVE_PATH")) ~= "string" then
-        log("modo de teste: gravação desativada (defina MAFIABODYSHOP_SAVE_PATH)")
-        return false
-    end
-    local d = { schema = 1, nextId = S.savedNextId, cars = S.saved }
-    local text = JSON.encode(d)
-    local path = savePath()
-    local tmp, bak = path .. ".tmp", path .. ".bak"
-    local f, err = io.open(tmp, "wb")
-    if not f then log("ERRO ao gravar registro " .. tmp .. ": " .. tostring(err)); return false end
-    local okw, werr = f:write(text)
-    f:close()
-    if not okw then
-        log("ERRO ao gravar registro: " .. tostring(werr)); pcall(os.remove, tmp); return false
-    end
-    pcall(os.remove, bak)
-    local hadOld = os.rename(path, bak)
-    local okr, rerr = os.rename(tmp, path)
-    if not okr then
-        if hadOld then os.rename(bak, path) end
-        log("ERRO ao trocar registro " .. path .. ": " .. tostring(rerr)); return false
-    end
-    if hadOld then os.remove(bak) end
-    return true
 end
 
 loadRegistry()
@@ -794,7 +973,9 @@ local function classPathOf(v)
     if not valid(c) then return nil end
     local ok, full = pcall(function() return c:GetFullName() end)
     if not ok or type(full) ~= "string" then return nil end
-    local path = full:match("^Class%s+(.+)$") or full
+    -- "Class /Script/..." ou "BlueprintGeneratedClass /Game/..." (carros BP). Só o prefixo
+    -- "Class " deixava todo carro BP sem caminho (modelKey nil: sem ACESSÓRIOS/KIT, registro sem modelo).
+    local path = full:match("^%S+%s+(/.+)$") or full
     if path:sub(1, 1) ~= "/" then return nil end
     return path
 end
@@ -1021,8 +1202,7 @@ local function engineEntry(v)
 end
 
 ---------------------------------------------------------------------------
--- Rodas: componentes StaticMeshComponent por nome + livery (WheelMesh1/2, soft pointers).
--- Nada é liberado para o jogador antes de TestWheels provar uma mudança real de mesh.
+-- Componentes StaticMeshComponent e meshes (usados por ARO/PNEU/KIT/ACESSÓRIOS).
 ---------------------------------------------------------------------------
 local function isStaticMesh(o)
     local cls = class(P.staticMesh)
@@ -1051,55 +1231,6 @@ local function meshName(mesh)
     local n = nameOf(mesh)
     if not n then return "mesh" end
     return (n:gsub("^StaticMesh%s+", ""))
-end
-
-local function wheelSnapshot(v)
-    local out = {}
-    if not valid(v) then return out end
-    for _, name in ipairs(CONFIG.WHEEL_COMPONENT_NAMES) do
-        local comp = nil
-        pcall(function() comp = v[name] end)
-        if isStaticMeshComponent(comp) then
-            out[#out + 1] = { name = name, comp = comp, mesh = meshOf(comp) }
-        end
-    end
-    return out
-end
-
-local function snapshotEqual(a, b)
-    if #a ~= #b then return false end
-    for i = 1, #a do
-        if a[i].name ~= b[i].name or meshName(a[i].mesh) ~= meshName(b[i].mesh) then return false end
-    end
-    return true
-end
-
-local function restoreWheelSnapshot(snap)
-    if type(snap) ~= "table" then return false end
-    local okAll = true
-    for _, s in ipairs(snap) do
-        if valid(s.comp) then
-            local ok = pcall(function() s.comp:SetStaticMesh(s.mesh) end)
-            if not ok then okAll = false end
-        else
-            okAll = false
-        end
-    end
-    return okAll
-end
-
-local function readWheels(v)
-    local out = {}
-    if not valid(v) then return out end
-    for _, k in ipairs({ "AxleFront", "AxleRear" }) do
-        local ax = nil
-        pcall(function() ax = v[k] end)
-        if valid(ax) then
-            local ok, val = pcall(function() return ax.WheelVisualType end)
-            if ok and type(val) == "number" then out[k] = val end
-        end
-    end
-    return out
 end
 
 ---------------------------------------------------------------------------
@@ -1184,6 +1315,397 @@ local function loadStaticMesh(path)
         return nil
     end
     return o
+end
+
+---------------------------------------------------------------------------
+-- ARO / PNEU / PEÇAS / KIT / ACESSÓRIOS / DESEMPENHO (provado ao vivo 2026-11-28; chamadas da
+-- sonda production/qa/live/bodyshop_parts_probe.lua). Regras: valid() antes de cada uso; meshes
+-- só por loadStaticMesh (fixados no RootSet), inclusive os de série, que são fixados na primeira
+-- leitura: depois da troca o carro deixa de referenciá-los e o GC poderia descarregá-los.
+-- FName() em todo parâmetro FName; nada de soft pointer; só ações pontuais, nunca em loop.
+---------------------------------------------------------------------------
+-- Os nomes exportados do bloco ficam em PX (limite de 200 locais no chunk principal do Lua).
+do
+    function PX.lower(s) return type(s) == "string" and s:lower() or "" end
+
+    -- Caminho completo do mesh ("/Game/.../X.X") ou nil.
+    local function meshPath(mesh)
+        if not valid(mesh) then return nil end
+        local n = meshName(mesh)
+        if type(n) == "string" and n:sub(1, 1) == "/" then return n end
+        return nil
+    end
+
+    -- Fixa um mesh que o carro já usa (de série) e devolve o caminho; restaurar usa loadStaticMesh.
+    -- Se a fixação falhar, o caminho ainda vale: loadStaticMesh recarrega e fixa na hora de usar.
+    local function pinStockMesh(mesh)
+        local path = meshPath(mesh)
+        if not path then return nil end
+        local cur = ASSETS[path]
+        if cur ~= nil and usable(cur) then return path end
+        if usable(mesh) and pinObject(mesh) then
+            ASSETS[path] = mesh
+        else
+            log("não fixou o mesh de série: " .. path)
+        end
+        return path
+    end
+
+    -- Elemento de TArray devolvido pelo UE4SS: às vezes vem embrulhado (mesmo padrão da sonda).
+    local function unwrap(x)
+        local o = x
+        pcall(function() if type(o) == "userdata" and o.get then o = o:get() end end)
+        return o
+    end
+
+    local function componentName(c)
+        if not valid(c) then return nil end
+        local ok, n = pcall(function() return c:GetFName():ToString() end)
+        if ok and type(n) == "string" and n ~= "" then return n end
+        return nil
+    end
+
+    -- { {name, comp} } dos StaticMeshComponent do carro com estes nomes de propriedade.
+    function PX.namedMeshComps(v, names)
+        local out = {}
+        if not valid(v) then return out end
+        for _, name in ipairs(names) do
+            local c = nil
+            pcall(function() c = v[name] end)
+            if isStaticMeshComponent(c) then out[#out + 1] = { name = name, comp = c } end
+        end
+        return out
+    end
+
+    local function partsComponent(v)
+        if not valid(v) then return nil end
+        local pc = nil
+        pcall(function() pc = v:GetPartsComponent() end)
+        if valid(pc) then return pc end
+        return nil
+    end
+
+    local function findPart(v, name)
+        if type(name) ~= "string" or name == "" then return nil end
+        local pc = partsComponent(v)
+        if not pc then return nil end
+        local c = nil
+        pcall(function() c = pc:FindPartComponentByName(FName(name)) end)
+        if valid(c) then return c end
+        return nil
+    end
+
+    -- Peças externas { {name, comp} }: uma chamada GetExternalParts, só ao montar as abas.
+    function PX.externalParts(v)
+        local out = {}
+        local pc = partsComponent(v)
+        if not pc then return out end
+        pcall(function()
+            local arr = pc:GetExternalParts()
+            for i = 1, #arr do
+                local c = unwrap(arr[i])
+                local n = componentName(c)
+                if n then out[#out + 1] = { name = n, comp = c } end
+            end
+        end)
+        return out
+    end
+
+    --- Peça de enfeite que pode sair? (puro) PART_DENY vence PART_ALLOW.
+    ---@param name string nome do componente
+    ---@return boolean
+    function PX.partAllowed(name)
+        local l = PX.lower(name)
+        if l == "" then return false end
+        for _, d in ipairs(CONFIG.PART_DENY) do if l:find(d, 1, true) then return false end end
+        for _, a in ipairs(CONFIG.PART_ALLOW) do if l:find(a, 1, true) then return true end end
+        return false
+    end
+
+    --- Nome amigável da peça (puro): primeira entrada de PART_LABELS que casa; senão o nome cru.
+    ---@param name string
+    ---@return string
+    function PX.partLabel(name)
+        local l = PX.lower(name)
+        for _, e in ipairs(CONFIG.PART_LABELS) do
+            if l:find(e[1], 1, true) then return e[2] end
+        end
+        return (tostring(name):gsub("^[Pp]art_", ""):gsub("^SM_", ""))
+    end
+
+    function PX.partVisible(c)
+        if not valid(c) then return nil end
+        local ok, r = pcall(function() return c:IsVisible() end)
+        if ok and type(r) == "boolean" then return r end
+        return nil
+    end
+
+    function PX.setPartHidden(v, name, hide)
+        local c = findPart(v, name)
+        if not c then return false, "peça não encontrada: " .. tostring(name) end
+        local ok = pcall(function() c:SetVisibility(hide ~= true, true) end)
+        if not ok then return false, "o carro recusou a peça" end
+        if PX.partVisible(c) ~= (hide ~= true) then return false, "leitura da peça não bateu" end
+        return true
+    end
+
+    local function catalogEntry(list, id)
+        for _, c in ipairs(list or {}) do if c.id == id then return c end end
+        return nil
+    end
+
+    function PX.kitsFor(model)
+        local k = type(model) == "string" and CONFIG.KITS[model] or nil
+        if type(k) == "table" and #k > 0 then return k end
+        return nil
+    end
+
+    local function kitById(model, id)
+        return catalogEntry(PX.kitsFor(model), id)
+    end
+
+    local function accessoryById(id)
+        return catalogEntry(CONFIG.ACCESSORIES, id)
+    end
+
+    local function accessoryFit(acc, model)
+        if type(acc) ~= "table" or type(acc.fits) ~= "table" or type(model) ~= "string" then return nil end
+        local f = acc.fits[model]
+        if type(f) == "table" and type(f.X) == "number" and type(f.Y) == "number" and type(f.Z) == "number" then
+            return f
+        end
+        return nil
+    end
+
+    function PX.accessoriesFor(model)
+        local out = {}
+        for _, a in ipairs(CONFIG.ACCESSORIES) do
+            if accessoryFit(a, model) then out[#out + 1] = a end
+        end
+        return out
+    end
+
+    -- Id do acessório gravado na ComponentTags (FName "MafiaBodyshopAcc:<id>"), ou nil.
+    local function accTagOf(comp)
+        local prefix = CONFIG.ACCESSORY_TAG_PREFIX
+        local found = nil
+        pcall(function()
+            local tags = comp.ComponentTags
+            for i = 1, #tags do
+                local s = fnameString(tags[i])
+                if s:sub(1, #prefix) == prefix then found = s:sub(#prefix + 1); break end
+            end
+        end)
+        return found
+    end
+
+    -- Só ao criar o registro do carro (ao abrir): acha acessórios nossos que sobreviveram a um
+    -- estado Lua novo (Ctrl+R). Classe /Script válida em cache; nunca K2_GetComponentsByClass(nil).
+    local function scanAccessories(v, e)
+        if #CONFIG.ACCESSORIES == 0 then return end
+        local cls = class(P.staticMeshComp)
+        if not (valid(v) and valid(cls)) then return end
+        local arr = nil
+        local ok = pcall(function() arr = v:K2_GetComponentsByClass(cls) end)
+        if not ok or arr == nil then return end
+        local found = 0
+        pcall(function()
+            for i = 1, #arr do
+                local c = unwrap(arr[i])
+                if valid(c) then
+                    local id = accTagOf(c)
+                    if id and accessoryById(id) and not e.accComps[id] then
+                        e.accComps[id] = { obj = c, addr = addrOf(c) }
+                        e.acc[id] = true
+                        found = found + 1
+                    end
+                end
+            end
+        end)
+        if found > 0 then log(string.format("acessórios encontrados no carro pela tag: %d", found)) end
+    end
+
+    function PX.wheelTargetPath(e, catalog, compName, id)
+        if id == nil or id == "stock" then return e.stock.wheels[compName] end
+        local c = catalogEntry(catalog, id)
+        return c and c.mesh or nil
+    end
+
+    function PX.applyWheelSet(v, e, compNames, catalog, id)
+        if type(e) ~= "table" then return false, "sem estado do carro" end
+        local comps = PX.namedMeshComps(v, compNames)
+        if #comps == 0 then return false, "o carro não tem esses componentes" end
+        if id ~= "stock" and not catalogEntry(catalog, id) then return false, "opção desconhecida: " .. tostring(id) end
+        local applied = 0
+        for _, s in ipairs(comps) do
+            local path = PX.wheelTargetPath(e, catalog, s.name, id)
+            local mesh = path and loadStaticMesh(path) or nil
+            if mesh and valid(s.comp) then
+                local ok = pcall(function() s.comp:SetStaticMesh(mesh) end)
+                if ok and PX.lower(meshPath(meshOf(s.comp))) == PX.lower(path) then applied = applied + 1 end
+            end
+        end
+        if applied < #comps then return false, string.format("trocou %d de %d componentes", applied, #comps) end
+        return true
+    end
+
+    -- Kit: cada peça citada por algum kit do modelo vai ao mesh do kit escolhido ou ao de série.
+    function PX.applyKit(v, e, id)
+        if type(e) ~= "table" then return false, "sem estado do carro" end
+        local kit = nil
+        if id ~= "stock" then
+            kit = kitById(modelKeyOf(v), id)
+            if not kit then return false, "kit desconhecido: " .. tostring(id) end
+        end
+        local want = {}
+        for part, path in pairs(e.stock.kit) do want[part] = path end
+        if kit then for _, p in ipairs(kit.parts) do want[p.part] = p.mesh end end
+        local total, applied = 0, 0
+        for part, path in pairs(want) do
+            total = total + 1
+            local c = findPart(v, part)
+            local mesh = c and loadStaticMesh(path) or nil
+            if c and mesh then
+                local ok = pcall(function() c:SetStaticMesh(mesh) end)
+                if ok and PX.lower(meshPath(meshOf(c))) == PX.lower(path) then applied = applied + 1 end
+            end
+        end
+        if total == 0 then return false, "nenhuma peça do kit no carro" end
+        if applied < total then return false, string.format("kit: trocou %d de %d peças", applied, total) end
+        return true
+    end
+
+    local function installAccessory(v, e, acc)
+        local ref = e.accComps[acc.id]
+        if ref and valid(ref.obj) and addrOf(ref.obj) == ref.addr then return true end
+        e.accComps[acc.id] = nil
+        local fit = accessoryFit(acc, modelKeyOf(v))
+        if not fit then return false, "sem encaixe conferido para este modelo" end
+        local mesh = loadStaticMesh(acc.mesh)
+        local cls, kml = class(P.staticMeshComp), class(P.kml)
+        if not (mesh and valid(cls) and valid(kml) and valid(v)) then return false, "mesh/classe ausente" end
+        local comp = nil
+        local ok, err = pcall(function()
+            local xf = kml:MakeTransform({ X = fit.X, Y = fit.Y, Z = fit.Z },
+                { Pitch = fit.Pitch or 0, Yaw = fit.Yaw or 0, Roll = fit.Roll or 0 }, { X = 1, Y = 1, Z = 1 })
+            comp = v:AddComponentByClass(cls, false, xf, false)
+        end)
+        if not (ok and valid(comp)) then return false, "AddComponentByClass falhou: " .. tostring(err) end
+        pcall(function() comp:SetCollisionEnabled(0) end)
+        pcall(function() comp:SetStaticMesh(mesh) end)
+        if PX.lower(meshPath(meshOf(comp))) ~= PX.lower(acc.mesh) then
+            pcall(function() comp:K2_DestroyComponent(comp) end)
+            return false, "o mesh do acessório não pegou"
+        end
+        local okTag = pcall(function()
+            local tags = comp.ComponentTags
+            tags[#tags + 1] = FName(CONFIG.ACCESSORY_TAG_PREFIX .. acc.id)
+        end)
+        if not okTag then log("acessório sem tag (não será achado depois de um Ctrl+R): " .. acc.id) end
+        e.accComps[acc.id] = { obj = comp, addr = addrOf(comp) }
+        return true
+    end
+
+    local function removeAccessory(e, id)
+        local ref = e.accComps[id]
+        e.accComps[id] = nil
+        if ref and valid(ref.obj) and addrOf(ref.obj) == ref.addr then
+            local ok = pcall(function() ref.obj:K2_DestroyComponent(ref.obj) end)
+            if not ok then return false, "não removeu o acessório" end
+        end
+        return true
+    end
+
+    -- Liga/desliga o acessório físico (não mexe no estado pago e.acc).
+    function PX.setAccessory(v, e, id, on)
+        if type(e) ~= "table" then return false, "sem estado do carro" end
+        local acc = accessoryById(id)
+        if not acc then return false, "acessório desconhecido: " .. tostring(id) end
+        if on then return installAccessory(v, e, acc) end
+        return removeAccessory(e, id)
+    end
+
+    function PX.applyPerf(v, levels)
+        if not valid(v) then return false, "carro inválido" end
+        local st = PX.composeUpgrade(levels)
+        local ok, err = pcall(function() v:SetUpgradeState(st) end)
+        if not ok then return false, "SetUpgradeState falhou: " .. tostring(err) end
+        return true
+    end
+
+    function PX.copyTable(t)
+        local out = {}
+        for k, val in pairs(t or {}) do out[k] = val end
+        return out
+    end
+
+    function PX.sortedKeys(t)
+        local out = {}
+        for k, val in pairs(t or {}) do if val then out[#out + 1] = k end end
+        table.sort(out)
+        return out
+    end
+
+    -- Registro novo do carro: captura (e fixa) os meshes de série e procura acessórios pela tag.
+    local function newModsEntry(v)
+        local e = { stock = { wheels = {}, kit = {} }, rim = "stock", tire = "stock", kit = "stock",
+                    hidden = {}, acc = {}, accComps = {}, perf = {} }
+        for _, list in ipairs({ CONFIG.RIM_COMPONENTS, CONFIG.TIRE_COMPONENTS }) do
+            for _, s in ipairs(PX.namedMeshComps(v, list)) do
+                e.stock.wheels[s.name] = pinStockMesh(meshOf(s.comp))
+            end
+        end
+        for _, kit in ipairs(PX.kitsFor(modelKeyOf(v)) or {}) do
+            for _, p in ipairs(kit.parts) do
+                local c = e.stock.kit[p.part] == nil and findPart(v, p.part) or nil
+                local path = c and meshPath(meshOf(c)) or nil
+                if path and PX.lower(path) == PX.lower(p.mesh) then
+                    -- Já está com o mesh do kit (estado Lua novo): o de série é desconhecido.
+                    e.kit = kit.id
+                elseif path then
+                    e.stock.kit[p.part] = pinStockMesh(meshOf(c))
+                end
+            end
+        end
+        scanAccessories(v, e)
+        return e
+    end
+
+    local function wheelsMatch(v, e)
+        for _, pair in ipairs({ { CONFIG.RIM_COMPONENTS, CONFIG.RIMS, e.rim }, { CONFIG.TIRE_COMPONENTS, CONFIG.TIRES, e.tire } }) do
+            for _, s in ipairs(PX.namedMeshComps(v, pair[1])) do
+                local want = PX.wheelTargetPath(e, pair[2], s.name, pair[3])
+                if want and PX.lower(meshPath(meshOf(s.comp))) ~= PX.lower(want) then return false end
+            end
+        end
+        return true
+    end
+
+    -- Estado pago das peças deste carro na sessão (S.modsByCar). Só ao abrir/aplicar registro:
+    -- revalida contra o carro (rodas trocadas por fora = registro novo; acessório destruído ou peça
+    -- reexibida por fora saem do estado pago).
+    function PX.modsEntry(v)
+        local key = engineKey(v)
+        if not key then return nil end
+        local e = S.modsByCar[key]
+        if not (type(e) == "table" and type(e.stock) == "table" and wheelsMatch(v, e)) then
+            e = newModsEntry(v)
+            S.modsByCar[key] = e
+        end
+        for id, ref in pairs(e.accComps) do
+            if not (valid(ref.obj) and addrOf(ref.obj) == ref.addr) then
+                e.accComps[id] = nil
+                e.acc[id] = nil
+            end
+        end
+        for id in pairs(e.acc) do
+            if not e.accComps[id] then e.acc[id] = nil end
+        end
+        for name in pairs(e.hidden) do
+            if PX.partVisible(findPart(v, name)) ~= false then e.hidden[name] = nil end
+        end
+        return e
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -1562,16 +2084,16 @@ local function cameraStop(reason)
         if currentlyCam() or viewBroken() then
             if tries <= 15 then
                 restorePlayer(0.2)
-                ExecuteWithDelay(200, function() ExecuteInGameThread(tryDestroy) end)
+                -- ExecuteWithDelay roda no thread assíncrono do UE4SS e corrompeu o heap Lua
+                -- (minidump das 18:22): só a variante do game thread.
+                ExecuteInGameThreadWithDelay(200, tryDestroy)
                 return
             end
             restorePlayer(0.0)
         end
         if valid(cam) then pcall(function() cam:K2_DestroyActor() end) end
     end
-    ExecuteWithDelay(math.floor((CONFIG.CAMERA_BLEND_S + 0.4) * 1000), function()
-        ExecuteInGameThread(tryDestroy)
-    end)
+    ExecuteInGameThreadWithDelay(math.floor((CONFIG.CAMERA_BLEND_S + 0.4) * 1000), tryDestroy)
     log("câmera: voltou ao jogador (" .. tostring(reason or "fechou") .. ")")
 end
 
@@ -1689,141 +2211,6 @@ local function cameraStart(v, shop)
 end
 
 ---------------------------------------------------------------------------
--- TestWheels: diagnóstico dos dois caminhos de roda. NÃO altera nada de forma permanente:
--- restaura os meshes originais no fim. Só marca S.wheelsProven quando um caminho realmente
--- mudou o StaticMesh de algum componente (prova objetiva; a confirmação visual é humana).
--- ORDEM DE SEGURANÇA (2026-11-27): A primeiro (SetStaticMesh, sem soft pointer). B
--- (SetVehicleWheelVisuals, que faz marshalling de TSoftObjectPtr e pode derrubar o jogo) só roda
--- se opts.pathB == true, ou se A não mudou nada. Assim o primeiro contato com rodas é o caminho
--- mais seguro.
---   A) SetStaticMesh nos componentes (WheelMeshFL/FR/BL/BR, Wheel_BR_MB, ...), com um mesh
---      alternativo: opts.meshPath; senão CONFIG.WHEEL_TEST_MESH_PATH (candidato universal,
---      validado por LoadAsset+IsA, pode não existir); senão a troca entre meshes distintos que o
---      próprio modelo já usa (dianteira x traseira).
---   B) SetVehicleWheelVisuals com TSoftObjectPtr lido de PendingLiveryItem.WheelMesh1/2.
--- WheelVisualType é só diagnosticado (leitura); nunca escrito.
----------------------------------------------------------------------------
-local function TestWheels(opts)
-    opts = type(opts) == "table" and opts or {}
-    local v = opts.vehicle
-    if not valid(v) then v = S.car and S.car.obj or nil end
-    if not valid(v) then
-        local p = getPlayer()
-        if p then v = findNearbyVehicle(p) end
-    end
-    if not valid(v) then return { ok = false, reason = "sem carro" } end
-
-    local result = {
-        ok = false, reason = "", components = 0, changed = false, restored = false,
-        a = {}, b = {}, wheelVisualType = readWheels(v), names = {},
-    }
-    local before = wheelSnapshot(v)
-    result.components = #before
-    for _, s in ipairs(before) do result.names[#result.names + 1] = s.name .. "=" .. meshName(s.mesh) end
-    if #before == 0 then
-        result.reason = "nenhum componente de roda reconhecido"
-        log("TestWheels: " .. result.reason)
-        return result
-    end
-
-    -- Caminho A (primeiro, sem soft pointer).
-    local assignment = {}
-    local meshPath = type(opts.meshPath) == "string" and opts.meshPath or CONFIG.WHEEL_TEST_MESH_PATH
-    local meshObj = nil
-    if type(meshPath) == "string" and meshPath ~= "" then
-        meshObj = loadStaticMesh(meshPath)
-        result.a.meshPath = meshPath
-        result.a.meshLoaded = meshObj ~= nil
-    end
-    if meshObj then
-        for _, s in ipairs(before) do assignment[#assignment + 1] = { name = s.name, mesh = meshObj } end
-    else
-        -- Sem asset externo: troca entre os meshes distintos que o carro já tem (se houver 2+).
-        local distinct, order = {}, {}
-        for _, s in ipairs(before) do
-            local key = meshName(s.mesh)
-            if not distinct[key] then distinct[key] = s.mesh; order[#order + 1] = key end
-        end
-        if #order >= 2 then
-            local first, second = distinct[order[1]], distinct[order[2]]
-            for i, s in ipairs(before) do
-                assignment[#assignment + 1] = { name = s.name, mesh = (i % 2 == 1) and second or first }
-            end
-        end
-    end
-    result.a.assignment = #assignment
-    if #assignment > 0 then
-        local okAll = true
-        for _, a in ipairs(assignment) do
-            local comp = nil
-            for _, s in ipairs(before) do if s.name == a.name then comp = s.comp; break end end
-            if valid(comp) and valid(a.mesh) then
-                local ok = pcall(function() comp:SetStaticMesh(a.mesh) end)
-                if not ok then okAll = false end
-            else
-                okAll = false
-            end
-        end
-        result.a.applied = okAll
-        result.a.changed = not snapshotEqual(before, wheelSnapshot(v))
-    else
-        result.a.applied = false
-        result.a.reason = "sem mesh alternativo (passe opts.meshPath com o caminho completo)"
-    end
-    restoreWheelSnapshot(before)
-    result.a.restored = snapshotEqual(before, wheelSnapshot(v))
-
-    -- Caminho B: só depois de A e só com opt-in ou quando A não mudou nada.
-    local allowB = opts.pathB == true or result.a.changed ~= true
-    result.b.enabled = allowB
-    if allowB then
-        local item, soft1, soft2 = nil, nil, nil
-        pcall(function() item = v.PendingLiveryItem end)
-        if item ~= nil then
-            pcall(function() soft1 = item.WheelMesh1 end)
-            pcall(function() soft2 = item.WheelMesh2 end)
-        end
-        result.b.soft1 = type(soft1)
-        result.b.soft2 = type(soft2)
-        if soft1 ~= nil or soft2 ~= nil then
-            local okCall, err = pcall(function() v:SetVehicleWheelVisuals(soft1, soft2) end)
-            result.b.called = okCall
-            result.b.error = okCall and nil or tostring(err)
-            local after = wheelSnapshot(v)
-            result.b.changed = not snapshotEqual(before, after)
-            restoreWheelSnapshot(before)
-            result.b.restored = snapshotEqual(before, wheelSnapshot(v))
-        else
-            result.b.called = false
-            result.b.error = "PendingLiveryItem sem WheelMesh1/2"
-        end
-    else
-        result.b.skipped = true
-        result.b.reason = "caminho A já mudou; B não tentado (use opts.pathB=true)"
-    end
-
-    if not snapshotEqual(before, wheelSnapshot(v)) then restoreWheelSnapshot(before) end
-    result.restored = snapshotEqual(before, wheelSnapshot(v))
-
-    result.changed = result.a.changed == true or result.b.changed == true
-    result.ok = result.changed and result.restored
-    if result.changed then
-        if result.a.changed then
-            S.wheelProof = { kind = "A", assignment = assignment }
-        else
-            S.wheelProof = { kind = "B" }
-        end
-        S.wheelsProven = true
-        result.proven = true
-        log("TestWheels: PROVADO (" .. tostring(S.wheelProof.kind) .. "); meshes restaurados=" .. tostring(result.restored))
-    else
-        result.reason = "nenhum caminho mudou o mesh das rodas"
-        log("TestWheels: " .. result.reason)
-    end
-    return result
-end
-
----------------------------------------------------------------------------
 -- Registro local: recriar o estado pago de um carro em outro carro (ou num carro novo).
 -- Ordem de aplicação: livery ANTES das cores, depois placa, sujeira etc., motor, e (no spawn)
 -- destravar interações + ligar ao entrar. Nada de save/missão; emite vehicle_state_applied.
@@ -1832,13 +2219,6 @@ local function recordById(id)
     local n = tonumber(id)
     if not n then return nil end
     for _, r in ipairs(S.saved) do if r.id == n then return r end end
-    return nil
-end
-
-local function recordByName(name)
-    if type(name) ~= "string" then return nil end
-    local l = name:lower()
-    for _, r in ipairs(S.saved) do if r.name:lower() == l then return r end end
     return nil
 end
 
@@ -1885,6 +2265,48 @@ local function recordMatchesModel(v, rec)
     return false
 end
 
+-- Campos de 2026-11-28 (rim/tire/kit/hiddenParts/accessories/perf). Cada um só é aplicado se
+-- estiver no registro: registro antigo não mexe nas peças do carro de destino. Atualiza o estado
+-- pago da sessão (S.modsByCar) com o que o carro aceitou.
+function PX.applyRecordParts(v, rec)
+    local e = PX.modsEntry(v)
+    if not e then log("registro: sem estado de peças para o carro"); return end
+    local function step(label, ok, why)
+        if not ok then log("registro: " .. label .. " falhou: " .. tostring(why)) end
+        return ok
+    end
+    if rec.rim and step("aro", PX.applyWheelSet(v, e, CONFIG.RIM_COMPONENTS, CONFIG.RIMS, rec.rim)) then
+        e.rim = rec.rim
+    end
+    if rec.tire and step("pneu", PX.applyWheelSet(v, e, CONFIG.TIRE_COMPONENTS, CONFIG.TIRES, rec.tire)) then
+        e.tire = rec.tire
+    end
+    if rec.kit and PX.kitsFor(modelKeyOf(v)) and step("kit", PX.applyKit(v, e, rec.kit)) then
+        e.kit = rec.kit
+    end
+    if rec.hiddenParts then
+        local want = {}
+        for _, n in ipairs(rec.hiddenParts) do if PX.partAllowed(n) then want[n] = true end end
+        for n in pairs(e.hidden) do
+            if not want[n] and step("peça " .. n, PX.setPartHidden(v, n, false)) then e.hidden[n] = nil end
+        end
+        for n in pairs(want) do
+            if not e.hidden[n] and step("peça " .. n, PX.setPartHidden(v, n, true)) then e.hidden[n] = true end
+        end
+    end
+    if rec.accessories then
+        local want = {}
+        for _, id in ipairs(rec.accessories) do want[id] = true end
+        for _, acc in ipairs(PX.accessoriesFor(modelKeyOf(v))) do
+            local on = want[acc.id] == true
+            if step("acessório " .. acc.id, PX.setAccessory(v, e, acc.id, on)) then e.acc[acc.id] = on or nil end
+        end
+    end
+    if rec.perf and step("desempenho", PX.applyPerf(v, rec.perf)) then
+        e.perf = PX.copyTable(rec.perf)
+    end
+end
+
 -- baseOverride: base de motor do carro atual (S.original.engineBase), para não empilhar estágio.
 local function applyRecordToVehicle(v, rec, baseOverride, spawned)
     if not (valid(v) and type(rec) == "table") then return false, "carro/registro inválido" end
@@ -1915,6 +2337,8 @@ local function applyRecordToVehicle(v, rec, baseOverride, spawned)
         if not okR then log("registro: capota falhou: " .. tostring(whyR)) end
     end
 
+    PX.applyRecordParts(v, rec)
+
     if spawned then
         pcall(function() v:BlockAllPlayerInteractions(false) end)
         pcall(function() v.bStartEngineOnEntry = true end)
@@ -1923,24 +2347,20 @@ local function applyRecordToVehicle(v, rec, baseOverride, spawned)
     return true
 end
 
-local function autoNameFor(model)
-    local base = friendlyModel(model)
-    local n = 1
-    for _, r in ipairs(S.saved) do
-        if r.model:lower() == model:lower() then n = n + 1 end
-    end
-    local name = base .. " #" .. n
-    while recordByName(name) do n = n + 1; name = base .. " #" .. n end
-    return name
-end
-
 local function buildRecord(v, name)
     local paint = readPaint(v)
     local plate = (S.original and S.original.plate) or readPlate(v)
         or { l1 = 1, l2 = 2, l3 = 3, l4 = 4, color = { R = 1, G = 1, B = 1, A = 1 } }
     local stage = (S.original and S.original.engineStage) or 0
     local dirt = readDirt(v)
+    -- Peças: o estado pago (prévia não entra). Com o painel aberto é S.original.mods.
+    local m = (S.open and S.car and S.car.obj == v and S.original and S.original.mods) or PX.modsEntry(v)
     return {
+        rim = m and m.rim or nil, tire = m and m.tire or nil,
+        kit = (m and PX.kitsFor(modelKeyOf(v))) and m.kit or nil,
+        hiddenParts = m and PX.sortedKeys(m.hidden) or nil,
+        accessories = m and PX.sortedKeys(m.acc) or nil,
+        perf = m and PX.copyTable(m.perf) or nil,
         name = name, model = modelKeyOf(v) or "Carro",
         modelClass = classPathOf(v) or "",
         exterior = (S.original and S.original.exterior) or paint.exterior,
@@ -1954,45 +2374,6 @@ local function buildRecord(v, name)
     }
 end
 
-local function saveCurrentCar(name, overwriteId)
-    local v = S.car and S.car.obj
-    if not S.open or not valid(v) then return nil, "sem carro aberto" end
-    local base = buildRecord(v, name or "")
-    local rec = nil
-    if overwriteId then rec = recordById(overwriteId) end
-    if not rec and type(name) == "string" and name ~= "" then rec = recordByName(name) end
-    if not rec and S.car.savedId then rec = recordById(S.car.savedId) end
-    if rec then
-        local keepName = rec.name
-        for k, val in pairs(base) do rec[k] = val end
-        rec.id = rec.id
-        rec.name = (type(name) == "string" and name ~= "") and name or keepName
-    else
-        rec = base
-        rec.id = S.savedNextId
-        S.savedNextId = S.savedNextId + 1
-        rec.name = (type(name) == "string" and name ~= "") and name or autoNameFor(base.model)
-        S.saved[#S.saved + 1] = rec
-    end
-    table.sort(S.saved, function(a, b) return a.id < b.id end)
-    S.car.savedId, S.car.savedName = rec.id, rec.name
-    saveRegistry()
-    log(string.format("salvo: %s (id %d, %d registro(s))", rec.name, rec.id, #S.saved))
-    return rec
-end
-
-local function deleteRecord(id)
-    local rec = recordById(id)
-    if not rec then return false, "registro não encontrado" end
-    for i, r in ipairs(S.saved) do
-        if r.id == rec.id then table.remove(S.saved, i); break end
-    end
-    if S.car and S.car.savedId == rec.id then S.car.savedId, S.car.savedName = nil, nil end
-    saveRegistry()
-    log("registro apagado: " .. rec.name)
-    return true
-end
-
 -- vehicle opcional: sem ele, aplica no carro aberto no bodyshop. Com ele, serve para teste ao
 -- vivo em qualquer carro do mesmo modelo (não mexe no estado do painel se não for o carro atual).
 local function applySavedToCurrent(idOrRec, vehicle)
@@ -2002,6 +2383,8 @@ local function applySavedToCurrent(idOrRec, vehicle)
     if not (valid(v) and type(rec) == "table") then return false, "carro/registro inválido" end
     if not recordMatchesModel(v, rec) then return false, "modelo diferente" end
     local isCurrent = S.open == true and S.car and S.car.obj == v
+    -- Prévia pendente sai antes: um registro sem algum aspecto não pode deixar prévia não paga.
+    if isCurrent and revertAllPending then revertAllPending() end
     local base = isCurrent and S.original and S.original.engineBase or nil
     local ok, why = applyRecordToVehicle(v, rec, base, false)
     if not ok then return false, why end
@@ -2014,6 +2397,8 @@ local function applySavedToCurrent(idOrRec, vehicle)
         S.original.engineStage = rec.engineStage or 0
         local e = S.engineByCar[engineKey(v)]
         if e then e.stage = S.original.engineStage end
+        -- Peças: PX.applyRecordParts já atualizou o estado da sessão; o painel passa a apontar para ele.
+        S.original.mods = S.modsByCar[engineKey(v)] or S.original.mods
         S.pending = {}
         S.car.savedId, S.car.savedName = rec.id, rec.name
     end
@@ -2022,188 +2407,131 @@ local function applySavedToCurrent(idOrRec, vehicle)
 end
 
 ---------------------------------------------------------------------------
--- Trazer um carro salvo: spawner completo do jogo quando existir; senão SpawnActor da classe.
--- O spawner é assíncrono (SpawnAsynchronous + SpawnedActorInstances, caminho do MafiaGarage);
--- o carro é solto (RemoveSpawnedActorInstance) e o spawner destruído antes de aplicar o estado.
+-- Visual completo do carro para a MafiaGarage (2026-11-28). A aba CARROS SALVOS virou a
+-- garagem: os registros moram no arquivo da garagem (uma fonte só) e o bodyshop só fornece o
+-- visual (PX.captureLook) e o aplica num carro do mesmo modelo (PX.applyLook). O
+-- bodyshop_saved.json antigo fica como cópia de segurança: a garagem importa os registros dele
+-- uma vez (PX.legacySaved) e o bodyshop não grava mais nele.
 ---------------------------------------------------------------------------
-local function destroyActor(a)
-    if not valid(a) then return end
-    pcall(function() a:K2_DestroyActor() end)
-end
 
+-- Onde "Retirar" (pela aba) coloca o carro: o spawn da vaga, ou 8 m à frente do jogador. Sem
+-- os +60 cm de folga: a garagem soma a folga dela ao criar o carro.
 local function spawnPoint()
-    -- Numa oficina, "Trazer" nasce no ponto de spawn da própria vaga (não dentro da parede).
     local shop = S.shop
     if type(shop) == "table" and type(shop.spawn) == "table" and shop.spawn.X then
-        return { X = shop.spawn.X, Y = shop.spawn.Y, Z = shop.spawn.Z + 60 }
+        return { X = shop.spawn.X, Y = shop.spawn.Y, Z = shop.spawn.Z, Yaw = tonumber(shop.spawn.yaw) or 0 }
     end
     local p = getPlayer()
     if not p then return nil end
-    local loc, fwd = nil, nil
-    pcall(function() loc = p:K2_GetActorLocation(); fwd = p:GetActorForwardVector() end)
+    local loc, fwd, yaw = nil, nil, 0
+    pcall(function()
+        loc = p:K2_GetActorLocation(); fwd = p:GetActorForwardVector()
+        yaw = p:K2_GetActorRotation().Yaw
+    end)
     if not loc then return nil end
     local d = (CONFIG.SPAWN_DISTANCE_M or 8) * 100
     local fx, fy = 1, 0
     if fwd then fx, fy = tonumber(fwd.X) or 1, tonumber(fwd.Y) or 0 end
     local len = math.sqrt(fx * fx + fy * fy)
     if len > 0.001 then fx, fy = fx / len, fy / len end
-    return { X = loc.X + fx * d, Y = loc.Y + fy * d, Z = loc.Z + 60 }
+    return { X = loc.X + fx * d, Y = loc.Y + fy * d, Z = loc.Z, Yaw = (tonumber(yaw) or 0) + 90 }
 end
 
-local function spawnRot()
-    local shop = S.shop
-    local yaw = type(shop) == "table" and type(shop.spawn) == "table" and tonumber(shop.spawn.yaw)
-    return { Pitch = 0, Yaw = yaw or 0, Roll = 0 }
+--- Cópia profunda de dados puros (registros/visuais; nunca UObject).
+function PX.deepCopy(t)
+    if type(t) ~= "table" then return t end
+    local out = {}
+    for k, val in pairs(t) do out[k] = PX.deepCopy(val) end
+    return out
 end
 
-local function spawnDirect(rec, loc)
-    local world = getWorld()
-    if not world then return nil, "sem mundo" end
-    local cls = gameAsset(rec.modelClass)
-    if not valid(cls) then return nil, "classe do carro não carregou" end
-    local ok, v = pcall(function() return world:SpawnActor(cls, loc, spawnRot()) end)
-    if not ok or not valid(v) then return nil, "SpawnActor falhou" end
-    return v
+--- Estágio de motor válido (0..último) a partir de qualquer valor.
+function PX.clampStage(n)
+    n = math.floor(tonumber(n) or 0)
+    return math.max(0, math.min(#CONFIG.ENGINE_MULTS - 1, n))
 end
 
-local function finishSpawned(rec, v, ticket)
-    if not valid(v) then
-        ticket.failed = true
-        if S.open then S.status, S.statusErr = T("Não foi possível trazer o carro.", "Could not bring out the car."), true; render() end
-        return false
-    end
-    local ok, why = applyRecordToVehicle(v, rec, nil, true)
-    if not ok then
-        log("carro trazido, mas estado não aplicou: " .. tostring(why))
-        if S.open then
-            S.status, S.statusErr = T("Carro trazido; estado não aplicou.", "Car brought out; its setup did not apply."), true
-            render()
-        end
+--- Visual completo do carro: o mesmo conteúdo de um registro de CARROS SALVOS (pintura, cores,
+--- livery, placa, capota, sujeira etc., estágio de motor, aro, pneu, kit, peças escondidas,
+--- acessórios, desempenho) mais model/modelClass/spawner. Estado PAGO: prévia não entra.
+---@param v userdata veículo vivo
+---@return table|nil look, string|nil motivo
+function PX.captureLook(v)
+    if not valid(v) then return nil, "carro inválido" end
+    local model = modelKeyOf(v)
+    if not model then return nil, "modelo ilegível" end
+    local look
+    if S.open and S.car and S.car.obj == v and S.original then
+        look = buildRecord(v, "")
     else
-        log("carro trazido: " .. rec.name)
-        if S.open then
-            S.status, S.statusErr = string.format(T("Trazido: %s.", "Brought out: %s."), rec.name), false
-            render()
-        end
+        -- Fora do painel S.original é de outro carro: lê o carro e o estado de sessão dele.
+        local paint, dirt = readPaint(v), readDirt(v)
+        local m = PX.modsEntry(v)
+        local e = engineEntry(v)
+        look = {
+            exterior = paint.exterior, interior = paint.interior, livery = paint.livery,
+            plate = readPlate(v), engineStage = (e and e.stage) or 0, roof = readRoof(v),
+            dirt = dirt.dirt, mud = dirt.mud, rust = dirt.rust, burn = dirt.burn, wetness = dirt.wetness,
+            rim = m and m.rim or nil, tire = m and m.tire or nil,
+            kit = (m and PX.kitsFor(model)) and m.kit or nil,
+            hiddenParts = m and PX.sortedKeys(m.hidden) or nil,
+            accessories = m and PX.sortedKeys(m.acc) or nil,
+            perf = m and PX.copyTable(m.perf) or nil,
+        }
     end
-    ticket.vehicle = v
-    ticket.done = true
-    return ok
+    look.name, look.savedAt, look.id = nil, nil, nil
+    look.model, look.modelClass, look.spawner = model, classPathOf(v) or "", spawnerPathOf(v) or ""
+    look.engineStage = PX.clampStage(look.engineStage)
+    return look
 end
 
-local function spawnSavedCar(idOrRec)
-    local rec = type(idOrRec) == "table" and idOrRec or recordById(idOrRec)
-    if type(rec) ~= "table" then return nil, "registro não encontrado" end
-    local world = getWorld()
-    if not world then return nil, "sem mundo" end
-    local loc = spawnPoint()
-    if not loc then return nil, "sem jogador" end
-    local ticket = { rec = rec, done = false, failed = false, kind = nil, vehicle = nil }
-
-    local spPath = (rec.spawner ~= "" and rec.spawner) or spawnerPathForModel(rec.model)
-    local spCls = spPath and gameAsset(spPath) or nil
-    if valid(spCls) then
-        local ok, sp = pcall(function() return world:SpawnActor(spCls, loc, spawnRot()) end)
-        if ok and valid(sp) then
-            local comp = nil
-            pcall(function() comp = sp.ActorSpawner end)
-            if valid(comp) then
-                pcall(function() if not comp.bAutoSpawn then comp:SpawnAsynchronous() end end)
-                ticket.kind = "spawner"
-                if rawget(_G, "MAFIABODYSHOP_spawnLoop") then
-                    pcall(CancelDelayedAction, _G.MAFIABODYSHOP_spawnLoop)
-                end
-                local gen = {}
-                _G.MAFIABODYSHOP_spawnGen = gen
-                local attempts = 0
-                local handle
-                handle = LoopInGameThreadWithDelay(500, function()
-                    if _G.MAFIABODYSHOP_spawnGen ~= gen then
-                        if handle then pcall(CancelDelayedAction, handle) end
-                        destroyActor(sp)
-                        return true
-                    end
-                    attempts = attempts + 1
-                    local inst = nil
-                    if valid(comp) and valid(sp) then
-                        pcall(function()
-                            local arr = comp.SpawnedActorInstances
-                            for i = 1, #arr do
-                                local a = arr[i]
-                                if valid(a) then inst = a; break end
-                            end
-                        end)
-                    else
-                        destroyActor(sp)
-                        local v2, why2 = spawnDirect(rec, loc)
-                        if valid(v2) then
-                            finishSpawned(rec, v2, ticket)
-                        else
-                            ticket.failed = true
-                            ticket.reason = why2 or "spawn falhou"
-                            log("spawn falhou: " .. tostring(ticket.reason))
-                        end
-                        return true
-                    end
-                    if valid(inst) then
-                        pcall(function() comp:RemoveSpawnedActorInstance(inst) end)
-                        destroyActor(sp)
-                        finishSpawned(rec, inst, ticket)
-                        return true
-                    end
-                    if attempts >= 12 then
-                        destroyActor(sp)
-                        local v = nil
-                        local why = nil
-                        v, why = spawnDirect(rec, loc)
-                        if valid(v) then
-                            finishSpawned(rec, v, ticket)
-                        else
-                            ticket.failed = true
-                            ticket.reason = why or "spawn falhou"
-                            log("spawn falhou: " .. tostring(ticket.reason))
-                        end
-                        return true
-                    end
-                    return false
-                end)
-                _G.MAFIABODYSHOP_spawnLoop = handle
-                log("trazendo (spawner): " .. rec.name)
-                return ticket
-            end
-            destroyActor(sp)
-        else
-            log("spawner não criado; usando SpawnActor direto")
-        end
+--- Aplica um visual (PX.captureLook ou registro da garagem) num carro do mesmo modelo.
+--- spawned = carro recém-criado (destrava e liga o motor ao entrar). Atualiza o estado de
+--- sessão do carro (motor/peças), para que um novo captureLook devolva o mesmo visual.
+---@return boolean ok, string|nil motivo
+function PX.applyLook(v, look, spawned)
+    if not (valid(v) and type(look) == "table") then return false, "carro/visual inválido" end
+    local rec = PX.deepCopy(look)
+    rec.name = type(rec.name) == "string" and rec.name or (modelKeyOf(v) or "carro")
+    rec.modelClass = type(rec.modelClass) == "string" and rec.modelClass or ""
+    rec.engineStage = PX.clampStage(rec.engineStage)
+    if not recordMatchesModel(v, rec) then return false, "modelo diferente" end
+    if S.open == true and S.car and S.car.obj == v and not spawned then
+        return applySavedToCurrent(rec, v)
     end
-
-    local v, why = spawnDirect(rec, loc)
-    if not valid(v) then
-        log("spawn falhou: " .. tostring(why))
-        return nil, why
-    end
-    ticket.kind = "direct"
-    finishSpawned(rec, v, ticket)
-    log("trazendo (direto): " .. rec.name)
-    return ticket
+    local e = engineEntry(v)
+    local ok, why = applyRecordToVehicle(v, rec, e and e.base or nil, spawned == true)
+    if ok and e then e.stage = rec.engineStage end
+    return ok, why
 end
 
----------------------------------------------------------------------------
--- Ponto de integração limpo com a garagem nativa. NÃO finge sucesso:
--- a pesquisa read-only de 2026-11-27 não encontrou UFunction que aceite um veículo na Vehicle
--- List do BP_Garage; a tela recebe FNeroUIOpenGarageMessageData pronta. Sem H13SaveGame/missão/
--- entitlements. Se um dia existir _G.MafiaGarage com Store(v), delega; hoje devolve false.
----------------------------------------------------------------------------
+--- Registros antigos do bodyshop_saved.json (só leitura), para a importação da garagem.
+function PX.legacySaved()
+    local out = {}
+    for i, r in ipairs(S.saved) do out[i] = PX.deepCopy(r) end
+    return out
+end
+
+--- A garagem, se carregada e ligada (API pública _G.MafiaGarage).
+function PX.garage()
+    local g = rawget(_G, "MafiaGarage")
+    if type(g) ~= "table" or type(g.IsEnabled) ~= "function" then return nil end
+    local ok, on = pcall(g.IsEnabled)
+    if ok and on == true then return g end
+    return nil
+end
+
+-- Guardar o carro na garagem: delega para a MafiaGarage (perto de uma garagem do mapa).
 local function StoreInNativeGarage(v)
     if not valid(v) then return false, "carro inválido" end
-    local g = rawget(_G, "MafiaGarage")
-    if type(g) == "table" and type(g.Store) == "function" then
-        local ok, r, why = pcall(g.Store, v)
-        if ok then return r == true, why end
-        log("ERRO em MafiaGarage.Store: " .. tostring(r))
+    local g = PX.garage()
+    if not g then return false, "garagem desligada" end
+    local ok, id, why = pcall(g.Store, v)
+    if not ok then
+        log("ERRO em MafiaGarage.Store: " .. tostring(id))
         return false, "falha no módulo de garagem"
     end
-    return false, "garagem nativa sem API de guardar carro"
+    return id ~= nil, why
 end
 
 ---------------------------------------------------------------------------
@@ -2329,61 +2657,151 @@ local function roofRows(v)
     }
 end
 
+-- Aba CARROS SALVOS = a garagem (MafiaGarage). Linhas: registrar/atualizar o carro aberto,
+-- aplicar o visual de um carro guardado do mesmo modelo, retirar um carro guardado (nasce no
+-- ponto de saída da vaga ou à frente do jogador) e apagar. Sem a garagem: aviso, sem ações.
 local function savedRows(v)
+    local g = PX.garage()
+    if not g then
+        return { { kind = "none", value = "", price = 0, previewable = false,
+                   label = T("A garagem está desligada (F12: Garagem).", "The garage is off (F12: Garage).") } }
+    end
+    local okL, list = pcall(g.List)
+    if not okL or type(list) ~= "table" then list = {} end
+    local mine = nil
+    if valid(v) and type(g.RecordIdOf) == "function" then
+        local okM, id = pcall(g.RecordIdOf, v)
+        if okM then mine = id end
+    end
+    local function name(r) return PX.garageName(g, r) end
     local rows = {}
-    local saveLabel = T("Salvar carro atual", "Save current car")
-    if S.car and S.car.savedId then
-        local rec = recordById(S.car.savedId)
-        if rec then saveLabel = string.format(T("Sobrescrever: %s", "Overwrite: %s"), rec.name) end
+    local mineRec = nil
+    for _, r in ipairs(list) do if r.id == mine then mineRec = r end end
+    rows[#rows + 1] = { kind = "saved_save", value = "save", price = 0, previewable = false,
+        label = mineRec and string.format(T("Atualizar na garagem: %s", "Update in the garage: %s"), name(mineRec))
+            or T("Registrar este carro na garagem", "Register this car in the garage") }
+    for _, r in ipairs(list) do
+        if valid(v) and recordMatchesModel(v, { model = r.model, modelClass = r.modelClass or "" }) then
+            rows[#rows + 1] = { kind = "saved_apply", value = r.id, rec = r, price = 0, previewable = false,
+                label = string.format(T("Aplicar visual: %s", "Apply look: %s"), name(r)) }
+        end
     end
-    rows[#rows + 1] = { kind = "saved_save", value = "save", label = saveLabel, price = 0, previewable = false }
-    for _, rec in ipairs(S.saved) do
-        rows[#rows + 1] = { kind = "saved_apply", value = rec.id, rec = rec,
-                            label = string.format(T("Aplicar: %s", "Apply: %s"), rec.name), price = 0, previewable = false }
+    for _, r in ipairs(list) do
+        if r.status == "stored" then
+            rows[#rows + 1] = { kind = "saved_spawn", value = r.id, rec = r, price = 0, previewable = false,
+                label = string.format(T("Retirar: %s", "Take out: %s"), name(r)) }
+        end
     end
-    for _, rec in ipairs(S.saved) do
-        rows[#rows + 1] = { kind = "saved_spawn", value = rec.id, rec = rec,
-                            label = string.format(T("Trazer: %s", "Bring out: %s"), rec.name), price = 0, previewable = false }
+    for _, r in ipairs(list) do
+        rows[#rows + 1] = { kind = "saved_delete", value = r.id, rec = r, price = 0, previewable = false,
+            label = string.format(T("Apagar: %s", "Delete: %s"), name(r)) }
     end
-    for _, rec in ipairs(S.saved) do
-        rows[#rows + 1] = { kind = "saved_delete", value = rec.id, rec = rec,
-                            label = string.format(T("Apagar: %s", "Delete: %s"), rec.name), price = 0, previewable = false }
-    end
-    if #S.saved == 0 then
-        rows[#rows + 1] = { kind = "none", value = "", label = T("Nenhum carro salvo ainda.", "No saved cars yet."),
-                            price = 0, previewable = false }
+    if #list == 0 then
+        rows[#rows + 1] = { kind = "none", value = "", price = 0, previewable = false,
+            label = T("A garagem está vazia.", "The garage is empty.") }
     end
     return rows
 end
 
-local function wheelRows(v)
-    if not S.wheelsProven then return nil end
-    local rows = {
-        { kind = "wheels_restore", value = "restore", label = T("Rodas de série", "Stock wheels"), price = 0 },
-    }
-    if S.wheelProof and S.wheelProof.kind == "A" then
-        rows[#rows + 1] = { kind = "wheels_A", value = "A", label = T("Rodas alternativas (teste A)", "Alternative wheels (test A)"),
-                            price = CONFIG.PRICES.wheels, swatch = { R = 0.30, G = 0.30, B = 0.32, A = 1 } }
-    elseif S.wheelProof and S.wheelProof.kind == "B" then
-        rows[#rows + 1] = { kind = "wheels_B", value = "B", label = T("Rodas da pintura especial (teste B)", "Livery wheels (test B)"),
-                            price = CONFIG.PRICES.wheels, swatch = { R = 0.30, G = 0.30, B = 0.32, A = 1 } }
+PX.PART_SWATCH = { R = 0.30, G = 0.30, B = 0.32, A = 1 }
+
+function PX.paidMods() return S.original and S.original.mods or nil end
+
+-- ARO / PNEU: "De série" (meshes capturados na primeira abertura do carro na sessão) + catálogo.
+-- Entradas verify=true só entram se o asset carregar (validação pontual ao montar a aba).
+function PX.wheelCatalogRows(v, kind, compNames, catalog, price)
+    if not PX.paidMods() or #PX.namedMeshComps(v, compNames) == 0 then return nil end
+    local rows = { { kind = kind, value = "stock", label = T("De série", "Stock"), price = 0, swatch = PX.PART_SWATCH } }
+    for _, c in ipairs(catalog) do
+        if not c.verify or loadStaticMesh(c.mesh) then
+            rows[#rows + 1] = { kind = kind, value = c.id, label = c.label, price = price, swatch = PX.PART_SWATCH }
+        end
+    end
+    return rows
+end
+
+function PX.partRows(v)
+    local m = PX.paidMods()
+    if not m then return nil end
+    local rows, used = {}, {}
+    for _, p in ipairs(PX.externalParts(v)) do
+        if PX.partAllowed(p.name) then
+            local hidden = m.hidden[p.name] == true
+            -- Peça já escondida pelo jogo (e não por nós) fica de fora: "recolocar" não é nosso.
+            if hidden or PX.partVisible(p.comp) == true then
+                local base = PX.partLabel(p.name)
+                used[base] = (used[base] or 0) + 1
+                local nice = used[base] > 1 and (base .. " " .. used[base]) or base
+                rows[#rows + 1] = {
+                    kind = "part", value = p.name, part = p.name, hide = not hidden,
+                    label = string.format(hidden and T("Recolocar: %s", "Refit: %s") or T("Remover: %s", "Remove: %s"), nice),
+                    price = CONFIG.PRICES.part, swatch = PX.PART_SWATCH,
+                }
+            end
+        end
+    end
+    if #rows == 0 then return nil end
+    return rows
+end
+
+function PX.kitRows(v)
+    local kits = PX.kitsFor(modelKeyOf(v))
+    if not (kits and PX.paidMods()) then return nil end
+    local rows = { { kind = "kit", value = "stock", label = T("De série", "Stock"), price = 0, swatch = PX.PART_SWATCH } }
+    for _, k in ipairs(kits) do
+        rows[#rows + 1] = { kind = "kit", value = k.id, label = k.label or k.id, price = CONFIG.PRICES.kit, swatch = PX.PART_SWATCH }
+    end
+    return rows
+end
+
+function PX.accessoryRows(v)
+    local m = PX.paidMods()
+    local list = PX.accessoriesFor(modelKeyOf(v))
+    if not m or #list == 0 then return nil end
+    local rows = {}
+    for _, a in ipairs(list) do
+        local on = m.acc[a.id] ~= true
+        rows[#rows + 1] = {
+            kind = "acc", value = a.id, acc = a.id, on = on,
+            label = string.format(on and T("Instalar: %s", "Install: %s") or T("Remover: %s", "Remove: %s"), a.label or a.id),
+            price = on and CONFIG.PRICES.accessory or 0, swatch = PX.PART_SWATCH,
+        }
+    end
+    return rows
+end
+
+function PX.perfRows(v)
+    if not (valid(v) and PX.paidMods()) then return nil end
+    local rows = {}
+    for _, cat in ipairs(CONFIG.PERF_CATEGORIES) do
+        for lvl = 0, PX.perfMaxLevel() do
+            rows[#rows + 1] = {
+                kind = "perf", value = cat.id .. ":" .. lvl, cat = cat.id, level = lvl,
+                label = string.format("%s — %s", cat.label or cat.id, CONFIG.PERF_LEVEL_NAMES[lvl + 1] or tostring(lvl)),
+                price = PX.perfLevelPrice(lvl), swatch = { R = 0.28, G = 0.26, B = 0.24, A = 1 },
+            }
+        end
     end
     return rows
 end
 
 local function buildTabs(v)
-    local tabs = {
-        { id = "paint", name = T("PINTURA", "PAINT"), rows = paintRows(v) },
-        { id = "interior", name = T("INTERIOR", "INTERIOR"), rows = interiorRows(v) },
-        { id = "engine", name = T("MOTOR", "ENGINE"), rows = engineRows(v) },
-        { id = "plate", name = T("PLACA", "PLATE"), rows = plateRows(v) },
-    }
-    if roofSupported(v) then
-        tabs[#tabs + 1] = { id = "roof", name = T("CAPOTA", "ROOF"), rows = roofRows(v) }
+    local tabs = {}
+    local function add(id, name, rows)
+        if rows then tabs[#tabs + 1] = { id = id, name = name, rows = rows } end
     end
-    tabs[#tabs + 1] = { id = "saved", name = T("CARROS SALVOS", "SAVED CARS"), rows = savedRows(v) }
-    local wr = wheelRows(v)
-    if wr then tabs[#tabs + 1] = { id = "wheels", name = T("RODAS", "WHEELS"), rows = wr } end
+    add("paint", T("PINTURA", "PAINT"), paintRows(v))
+    add("interior", T("INTERIOR", "INTERIOR"), interiorRows(v))
+    add("rim", T("ARO", "RIMS"), PX.wheelCatalogRows(v, "rim", CONFIG.RIM_COMPONENTS, CONFIG.RIMS, CONFIG.PRICES.rim))
+    add("tire", T("PNEU", "TIRES"), PX.wheelCatalogRows(v, "tire", CONFIG.TIRE_COMPONENTS, CONFIG.TIRES, CONFIG.PRICES.tire))
+    add("parts", T("PEÇAS", "PARTS"), PX.partRows(v))
+    add("kit", T("KIT", "KIT"), PX.kitRows(v))
+    add("acc", T("ACESSÓRIOS", "ACCESSORIES"), PX.accessoryRows(v))
+    add("engine", T("MOTOR", "ENGINE"), engineRows(v))
+    add("perf", T("DESEMPENHO", "PERFORMANCE"), PX.perfRows(v))
+    add("plate", T("PLACA", "PLATE"), plateRows(v))
+    if roofSupported(v) then add("roof", T("CAPOTA", "ROOF"), roofRows(v)) end
+    add("saved", T("GARAGEM", "GARAGE"), savedRows(v))
     return tabs
 end
 
@@ -2419,10 +2837,51 @@ local function effectiveRoof()
     if S.pending.roof ~= nil then return S.pending.roof end
     return S.original and S.original.roof or nil
 end
-local function effectiveWheelMethod()
-    if S.pending.wheels ~= nil then return S.pending.wheels end
-    return S.original and S.original.wheelMethod or "restore"
+function PX.effectiveRim() return S.pending.rim or (PX.paidMods() and PX.paidMods().rim) or "stock" end
+function PX.effectiveTire() return S.pending.tire or (PX.paidMods() and PX.paidMods().tire) or "stock" end
+function PX.effectiveKit() return S.pending.kit or (PX.paidMods() and PX.paidMods().kit) or "stock" end
+function PX.effectivePartHidden(name)
+    local p = S.pending.part
+    if p and p.part == name then return p.hide == true end
+    local m = PX.paidMods()
+    return m ~= nil and m.hidden[name] == true
 end
+function PX.effectiveAcc(id)
+    local p = S.pending.acc
+    if p and p.acc == id then return p.on == true end
+    local m = PX.paidMods()
+    return m ~= nil and m.acc[id] == true
+end
+function PX.paidPerf(cat)
+    local m = PX.paidMods()
+    return (m and tonumber(m.perf[cat])) or 0
+end
+function PX.effectivePerf(cat)
+    local p = S.pending.perf
+    if p and p.cat == cat then return p.level end
+    return PX.paidPerf(cat)
+end
+-- Níveis efetivos de todas as categorias (estado pago + a prévia de uma categoria).
+function PX.effectivePerfLevels()
+    local m = PX.paidMods()
+    local levels = PX.copyTable(m and m.perf or {})
+    local p = S.pending.perf
+    if p then levels[p.cat] = p.level end
+    return levels
+end
+
+-- Chave comparável do aro/pneu (caminho do mesh, minúsculas): "De série" e um item do catálogo
+-- com o mesmo mesh contam como a mesma opção (não cobra troca que não muda nada).
+function PX.wheelKey(compNames, catalog, id)
+    local m = PX.paidMods()
+    if not m then return PX.lower(id) end
+    for _, n in ipairs(compNames) do
+        if m.stock.wheels[n] then return PX.lower(PX.wheelTargetPath(m, catalog, n, id)) end
+    end
+    return PX.lower(id)
+end
+function PX.rimKey(id) return PX.wheelKey(CONFIG.RIM_COMPONENTS, CONFIG.RIMS, id) end
+function PX.tireKey(id) return PX.wheelKey(CONFIG.TIRE_COMPONENTS, CONFIG.TIRES, id) end
 
 local function rowIsCurrent(row)
     if row.kind == "exterior" then return pairName(row.value, effectiveExterior()) end
@@ -2443,9 +2902,12 @@ local function rowIsCurrent(row)
             and math.abs((c.B or 1) - row.color.B) < 0.02
     end
     if row.kind == "roof" then return effectiveRoof() == row.collapsed end
-    if row.kind == "wheels_restore" then return effectiveWheelMethod() == "restore" end
-    if row.kind == "wheels_A" then return effectiveWheelMethod() == "A" end
-    if row.kind == "wheels_B" then return effectiveWheelMethod() == "B" end
+    if row.kind == "rim" then return PX.rimKey(row.value) == PX.rimKey(PX.effectiveRim()) end
+    if row.kind == "tire" then return PX.tireKey(row.value) == PX.tireKey(PX.effectiveTire()) end
+    if row.kind == "kit" then return row.value == PX.effectiveKit() end
+    if row.kind == "part" then return PX.effectivePartHidden(row.part) == row.hide end
+    if row.kind == "acc" then return PX.effectiveAcc(row.acc) == row.on end
+    if row.kind == "perf" then return PX.effectivePerf(row.cat) == row.level end
     if row.kind == "none" then return true end
     return false
 end
@@ -2464,8 +2926,23 @@ local function rowPendingDiffers(row)
         return S.pending.plate ~= nil and not samePlate(S.pending.plate, S.original.plate)
     elseif row.kind == "roof" then
         return S.pending.roof ~= nil and S.pending.roof ~= S.original.roof
-    elseif row.kind == "wheels_restore" or row.kind == "wheels_A" or row.kind == "wheels_B" then
-        return S.pending.wheels ~= nil
+    -- Aspectos de 2026-11-28: "prévia" só na linha que está em prévia (não na aba inteira).
+    elseif row.kind == "rim" then
+        return S.pending.rim ~= nil and rowIsCurrent(row) and PX.rimKey(S.pending.rim) ~= PX.rimKey(PX.paidMods().rim)
+    elseif row.kind == "tire" then
+        return S.pending.tire ~= nil and rowIsCurrent(row) and PX.tireKey(S.pending.tire) ~= PX.tireKey(PX.paidMods().tire)
+    elseif row.kind == "kit" then
+        return S.pending.kit ~= nil and S.pending.kit == row.value and S.pending.kit ~= PX.paidMods().kit
+    elseif row.kind == "part" then
+        local p = S.pending.part
+        return p ~= nil and p.part == row.part and p.hide == row.hide
+            and p.hide ~= (PX.paidMods().hidden[row.part] == true)
+    elseif row.kind == "acc" then
+        local p = S.pending.acc
+        return p ~= nil and p.acc == row.acc and p.on == row.on and p.on ~= (PX.paidMods().acc[row.acc] == true)
+    elseif row.kind == "perf" then
+        local p = S.pending.perf
+        return p ~= nil and p.cat == row.cat and p.level == row.level and p.level ~= PX.paidPerf(row.cat)
     end
     return false
 end
@@ -2480,45 +2957,22 @@ local function applyPaintPreview(v)
     return true
 end
 
-local function previewWheels(v, mode)
-    if mode == "restore" then
-        local orig = S.original and S.original.wheelMeshes
-        if type(orig) ~= "table" or #orig == 0 then return false, "sem rodas originais capturadas" end
-        restoreWheelSnapshot(orig)
-        if not snapshotEqual(orig, wheelSnapshot(v)) then return false, "não restaurou as rodas" end
-        return true
-    elseif mode == "A" then
-        local proof = S.wheelProof
-        if not (proof and type(proof.assignment) == "table" and #proof.assignment > 0) then
-            return false, "teste A sem atribuição salva"
-        end
-        local comps = {}
-        for _, s in ipairs(S.original and S.original.wheelMeshes or {}) do comps[s.name] = s.comp end
-        local applied = 0
-        for _, a in ipairs(proof.assignment) do
-            local comp = comps[a.name]
-            if valid(comp) and valid(a.mesh) then
-                local ok = pcall(function() comp:SetStaticMesh(a.mesh) end)
-                if ok then applied = applied + 1 end
-            end
-        end
-        if applied == 0 then return false, "nenhum componente casou com o teste A" end
-        return true
-    elseif mode == "B" then
-        local item, s1, s2 = nil, nil, nil
-        pcall(function() item = v.PendingLiveryItem end)
-        if item ~= nil then
-            pcall(function() s1 = item.WheelMesh1 end)
-            pcall(function() s2 = item.WheelMesh2 end)
-        end
-        if s1 == nil and s2 == nil then return false, "pintura especial sem rodas" end
-        local before = wheelSnapshot(v)
-        local ok = pcall(function() v:SetVehicleWheelVisuals(s1, s2) end)
-        if not ok then return false, "o carro recusou as rodas" end
-        if snapshotEqual(before, wheelSnapshot(v)) then return false, "as rodas não mudaram" end
-        return true
-    end
-    return false, "rodas desconhecidas"
+-- Peça/acessório: uma prévia por vez. Antes de prever outra linha do mesmo aspecto, a prévia
+-- anterior volta ao estado pago.
+function PX.dropPendingPart(v)
+    local p = S.pending.part
+    if not p then return end
+    S.pending.part = nil
+    local m = PX.paidMods()
+    if m then PX.setPartHidden(v, p.part, m.hidden[p.part] == true) end
+end
+
+function PX.dropPendingAcc(v)
+    local p = S.pending.acc
+    if not p then return end
+    S.pending.acc = nil
+    local m = PX.paidMods()
+    if m then PX.setAccessory(v, m, p.acc, m.acc[p.acc] == true) end
 end
 
 local function previewRow(v, row)
@@ -2554,9 +3008,28 @@ local function previewRow(v, row)
     elseif row.kind == "roof" then
         S.pending.roof = row.collapsed
         return applyRoof(v, row.collapsed)
-    elseif row.kind == "wheels_restore" or row.kind == "wheels_A" or row.kind == "wheels_B" then
-        S.pending.wheels = row.value
-        return previewWheels(v, row.value)
+    elseif row.kind == "rim" then
+        S.pending.rim = row.value
+        return PX.applyWheelSet(v, PX.paidMods(), CONFIG.RIM_COMPONENTS, CONFIG.RIMS, row.value)
+    elseif row.kind == "tire" then
+        S.pending.tire = row.value
+        return PX.applyWheelSet(v, PX.paidMods(), CONFIG.TIRE_COMPONENTS, CONFIG.TIRES, row.value)
+    elseif row.kind == "kit" then
+        S.pending.kit = row.value
+        return PX.applyKit(v, PX.paidMods(), row.value)
+    elseif row.kind == "part" then
+        local p = S.pending.part
+        if p and p.part ~= row.part then PX.dropPendingPart(v) end
+        S.pending.part = { part = row.part, hide = row.hide }
+        return PX.setPartHidden(v, row.part, row.hide)
+    elseif row.kind == "acc" then
+        local p = S.pending.acc
+        if p and p.acc ~= row.acc then PX.dropPendingAcc(v) end
+        S.pending.acc = { acc = row.acc, on = row.on }
+        return PX.setAccessory(v, PX.paidMods(), row.acc, row.on)
+    elseif row.kind == "perf" then
+        S.pending.perf = { cat = row.cat, level = row.level }
+        return PX.applyPerf(v, PX.effectivePerfLevels())
     end
     return true
 end
@@ -2574,12 +3047,47 @@ local function revertAspect(kind)
             if S.original.plate then applyPlate(v, S.original.plate) end
         elseif kind == "roof" then
             if S.original.roof ~= nil and roofSupported(v) then applyRoof(v, S.original.roof) end
-        elseif kind == "wheels" then
-            if S.original.wheelMeshes then restoreWheelSnapshot(S.original.wheelMeshes) end
         elseif kind == "engine" then
             applyEngine(v, S.original.engineBase, S.original.engineStage or 0)
         end
     end)
+    -- Peças: cada aspecto volta ao estado pago da sessão (S.original.mods). Fora do pcall de
+    -- cima para um aspecto não impedir o outro; cada aplicador já protege as chamadas.
+    local m = PX.paidMods()
+    if not m then return end
+    if kind == "rim" then
+        PX.applyWheelSet(v, m, CONFIG.RIM_COMPONENTS, CONFIG.RIMS, m.rim)
+    elseif kind == "tire" then
+        PX.applyWheelSet(v, m, CONFIG.TIRE_COMPONENTS, CONFIG.TIRES, m.tire)
+    elseif kind == "kit" then
+        if PX.kitsFor(modelKeyOf(v)) then PX.applyKit(v, m, m.kit) end
+    elseif kind == "part" then
+        PX.dropPendingPart(v)
+    elseif kind == "acc" then
+        PX.dropPendingAcc(v)
+    elseif kind == "perf" then
+        PX.applyPerf(v, m.perf)
+    end
+end
+
+-- Desfaz toda prévia não paga (fechar, aplicar registro). Lê S.pending antes de limpar.
+revertAllPending = function()
+    local v = S.car and S.car.obj
+    local p = S.pending or {}
+    if valid(v) then
+        if p.exterior or p.livery then revertAspect("paint") end
+        if p.interior then revertAspect("interior") end
+        if p.plate then revertAspect("plate") end
+        if p.roof ~= nil then revertAspect("roof") end
+        if p.engine ~= nil then revertAspect("engine") end
+        if p.rim ~= nil then revertAspect("rim") end
+        if p.tire ~= nil then revertAspect("tire") end
+        if p.kit ~= nil then revertAspect("kit") end
+        if p.part ~= nil then revertAspect("part") end
+        if p.acc ~= nil then revertAspect("acc") end
+        if p.perf ~= nil then revertAspect("perf") end
+    end
+    S.pending = {}
 end
 
 ---------------------------------------------------------------------------
@@ -2602,11 +3110,21 @@ local function finishCommit(row, price, moneyBefore)
     elseif row.kind == "roof" then
         S.original.roof = readRoof(v); if S.original.roof == nil then S.original.roof = row.collapsed end
         S.pending.roof = nil
-    elseif row.kind == "wheels_restore" or row.kind == "wheels_A" or row.kind == "wheels_B" then
-        S.original.wheelMeshes = wheelSnapshot(v)
-        S.original.wheelMethod = row.value
-        S.pending.wheels = nil
+    elseif row.kind == "rim" then
+        PX.paidMods().rim = row.value; S.pending.rim = nil
+    elseif row.kind == "tire" then
+        PX.paidMods().tire = row.value; S.pending.tire = nil
+    elseif row.kind == "kit" then
+        PX.paidMods().kit = row.value; S.pending.kit = nil
+    elseif row.kind == "part" then
+        PX.paidMods().hidden[row.part] = row.hide and true or nil; S.pending.part = nil
+    elseif row.kind == "acc" then
+        PX.paidMods().acc[row.acc] = row.on and true or nil; S.pending.acc = nil
+    elseif row.kind == "perf" then
+        PX.paidMods().perf[row.cat] = (row.level > 0) and row.level or nil; S.pending.perf = nil
     end
+    -- Toggles (PEÇAS/ACESSÓRIOS) trocam de rótulo e preço com o estado pago: remonta as linhas.
+    if (row.kind == "part" or row.kind == "acc") and refreshTabs then refreshTabs() end
     notifyChanged(v, row.kind, row.value, price)
     local balAfter = money()
     local status = string.format(T("Aplicado: %s.", "Applied: %s."), tostring(row.label))
@@ -2807,7 +3325,25 @@ local function buildUi()
     local tabs = S.tabs or {}
     local tabWidgets = {}
     local tabBar = construct(C.hbox, tree, "HorizontalBox")
+    -- Com até 12 abas a barra ficaria mais larga que o painel: mostra uma janela em volta da
+    -- aba atual, com ‹ › indicando que há mais (o painel é remontado a cada troca de aba).
+    local maxT = math.max(1, tonumber(CONFIG.MAX_VISIBLE_TABS) or #tabs)
+    local first = math.max(1, math.min(S.tab - math.floor(maxT / 2), #tabs - maxT + 1))
+    local last = math.min(#tabs, first + maxT - 1)
+    local function arrow(s)
+        local tb = construct(C.text, tree, "TextBlock")
+        styleText(tb, "button")
+        local box = construct(C.border, tree, "Border")
+        box:SetPadding({ Left = 4, Top = 4, Right = 4, Bottom = 4 })
+        box:SetBrushColor(CONFIG.NO_BG)
+        box:SetContentColorAndOpacity(CONFIG.GREY_LIGHT)
+        box:SetContent(tb)
+        pcall(function() tb:SetText(FText(s)) end)
+        tabBar:AddChildToHorizontalBox(box)
+    end
+    if first > 1 then arrow("‹") end
     for i, t in ipairs(tabs) do
+      if i >= first and i <= last then
         local tb = construct(C.text, tree, "TextBlock")
         styleText(tb, "button")
         local box = construct(C.border, tree, "Border")
@@ -2819,7 +3355,9 @@ local function buildUi()
         local slot = tabBar:AddChildToHorizontalBox(box)
         if valid(slot) then slot:SetPadding({ Left = 0, Top = 0, Right = 3, Bottom = 0 }) end
         tabWidgets[i] = { box = box, text = tb, cache = {} }
+      end
     end
+    if last < #tabs then arrow("›") end
     padSlot(vbox, tabBar, { Left = 4, Top = 0, Right = 4, Bottom = 2 })
 
     -- Dica da aba (uma linha curta; vazia nas abas que não precisam).
@@ -2986,10 +3524,13 @@ render = function()
     return true
 end
 
-local function refreshTabs()
+refreshTabs = function()
     local v = S.car and S.car.obj
     if not (S.open and valid(v)) then return end
+    -- Mantém a aba pelo id (o conjunto de abas pode mudar ao remontar).
+    local curId = S.tabs and S.tabs[S.tab] and S.tabs[S.tab].id
     S.tabs = buildTabs(v)
+    for i, t in ipairs(S.tabs) do if t.id == curId then S.tab = i; break end end
     if S.tab > #S.tabs then S.tab = #S.tabs end
     if S.tab < 1 then S.tab = 1 end
     render()
@@ -3072,8 +3613,9 @@ local function openFor(v, isTest, shop)
         roof = roof,
         engineBase = engines and engines.base or nil,
         engineStage = engines and (engines.stage or 0) or 0,
-        wheelMeshes = wheelSnapshot(v),
-        wheelMethod = "restore",
+        -- Estado pago das peças (aro/pneu/peças/kit/acessórios/desempenho) da sessão; mesma
+        -- tabela de S.modsByCar, então a compra já fica lembrada para a próxima abertura.
+        mods = PX.modsEntry(v),
     }
     S.tabs = buildTabs(v)
     S.status, S.statusErr = nil, false
@@ -3100,16 +3642,7 @@ close = function(reason)
         S.confirming = false
         cancelUiConfirm("bodyshop fechou")
     end
-    local v = S.car and S.car.obj
-    local p = S.pending or {}
-    if valid(v) then
-        if p.exterior or p.livery then revertAspect("paint") end
-        if p.interior then revertAspect("interior") end
-        if p.plate then revertAspect("plate") end
-        if p.roof ~= nil then revertAspect("roof") end
-        if p.wheels ~= nil then revertAspect("wheels") end
-        if p.engine ~= nil then revertAspect("engine") end
-    end
+    pcall(revertAllPending) -- nunca impede o resto do fechamento
     S.pending = {}
     S.inlineConfirm = nil
     S.open = false
@@ -3145,61 +3678,97 @@ local function openNearby()
 end
 
 ---------------------------------------------------------------------------
--- Ações da aba CARROS SALVOS
+-- Ações da aba CARROS SALVOS (todas pela API da garagem; erros da garagem traduzidos por ela)
 ---------------------------------------------------------------------------
+function PX.garageName(g, rec)
+    if type(g) == "table" and type(g.DisplayName) == "function" then
+        local ok, n = pcall(g.DisplayName, rec)
+        if ok and type(n) == "string" then return n end
+    end
+    return tostring(type(rec) == "table" and (rec.name or rec.id) or "?")
+end
+
+function PX.garageErr(g, why)
+    if type(g) == "table" and type(g.ErrText) == "function" then
+        local ok, txt = pcall(g.ErrText, why)
+        if ok and type(txt) == "string" then return txt end
+    end
+    return tostring(why)
+end
+
 local function doSavedApply(row)
-    local rec = row.rec or recordById(row.value)
-    if not rec then S.status, S.statusErr = T("Registro não encontrado.", "Saved car not found."), true; return end
-    if not recordMatchesModel(S.car and S.car.obj or nil, rec) then
+    local g, rec, v = PX.garage(), row.rec, S.car and S.car.obj or nil
+    if not (g and type(rec) == "table") then
+        S.status, S.statusErr = T("Registro não encontrado.", "Saved car not found."), true; return
+    end
+    local look = PX.deepCopy(rec.look or {})
+    look.model, look.modelClass = rec.model, rec.modelClass or ""
+    if not recordMatchesModel(v, look) then
         S.status, S.statusErr = T("Este carro é de outro modelo.", "This car is a different model."), true
         return
     end
-    local ok, why = applySavedToCurrent(rec)
+    local ok, why = PX.applyLook(v, look, false)
+    local nm = PX.garageName(g, rec)
     if ok then
-        S.status, S.statusErr = string.format(T("Aplicado: %s.", "Applied: %s."), rec.name), false
+        S.status, S.statusErr = string.format(T("Aplicado: %s.", "Applied: %s."), nm), false
     else
         S.status, S.statusErr = T("Não foi possível aplicar o registro.", "Could not apply the saved car."), true
-        log("aplicar registro falhou: " .. tostring(why))
+        log("aplicar visual da garagem falhou: " .. tostring(why))
     end
     refreshTabs()
 end
 
 local function doSavedSpawn(row)
-    local rec = row.rec or recordById(row.value)
-    if not rec then S.status, S.statusErr = T("Registro não encontrado.", "Saved car not found."), true; return end
-    local ticket, why = spawnSavedCar(rec)
-    if ticket then
-        S.status, S.statusErr = string.format(T("Trazendo: %s...", "Bringing out: %s..."), rec.name), false
-        if ticket.done and valid(ticket.vehicle) then
-            S.status, S.statusErr = string.format(T("Trazido: %s.", "Brought out: %s."), rec.name), false
-        end
-    else
-        S.status, S.statusErr = T("Não foi possível trazer o carro.", "Could not bring out the car."), true
-        log("trazer carro falhou: " .. tostring(why))
+    local g, rec = PX.garage(), row.rec
+    if not (g and type(rec) == "table") then
+        S.status, S.statusErr = T("Registro não encontrado.", "Saved car not found."), true; return
     end
+    local loc = spawnPoint()
+    if not loc then S.status, S.statusErr = T("Sem ponto para o carro.", "No spot for the car."), true; return end
+    local okR, ticket, why = pcall(g.Retrieve, rec.id, { location = loc, anywhere = true,
+        callback = function(car, err)
+            if not S.open then return end
+            if car then
+                S.status, S.statusErr = T("Carro retirado da garagem.", "Car taken out of the garage."), false
+            else
+                S.status, S.statusErr = string.format(T("Não deu: %s", "Failed: %s"), PX.garageErr(g, err)), true
+            end
+            refreshTabs()
+        end })
+    if okR and ticket then
+        S.status, S.statusErr = T("Retirando da garagem...", "Taking out of the garage..."), false
+    else
+        S.status, S.statusErr = string.format(T("Não deu: %s", "Failed: %s"), PX.garageErr(g, okR and why or ticket)), true
+        log("retirar da garagem falhou: " .. tostring(okR and why or ticket))
+    end
+    refreshTabs()
 end
 
 local function doSavedSave()
-    local rec, why = saveCurrentCar(nil, nil)
-    if rec then
-        S.status, S.statusErr = string.format(T("Salvo: %s.", "Saved: %s."), rec.name), false
+    local g, v = PX.garage(), S.car and S.car.obj or nil
+    if not g then S.status, S.statusErr = T("A garagem está desligada.", "The garage is off."), true; return end
+    local okR, rec, why = pcall(g.Register, v)
+    if okR and type(rec) == "table" then
+        local nm = PX.garageName(g, rec)
+        S.status, S.statusErr = string.format(T("Registrado na garagem: %s.", "Registered in the garage: %s."), nm), false
     else
-        S.status, S.statusErr = T("Não foi possível salvar.", "Could not save."), true
-        log("salvar falhou: " .. tostring(why))
+        S.status, S.statusErr = string.format(T("Não deu: %s", "Failed: %s"), PX.garageErr(g, okR and why or rec)), true
+        log("registrar na garagem falhou: " .. tostring(okR and why or rec))
     end
     refreshTabs()
 end
 
 local function doSavedDelete(row)
-    local rec = row.rec or recordById(row.value)
-    if not rec then return end
-    askInline(string.format(T("Apagar %s? Enter: sim · Esc: não", "Delete %s? Enter: yes · Esc: no"), rec.name), function()
-        local ok, why = deleteRecord(rec.id)
-        if ok then
+    local g, rec = PX.garage(), row.rec
+    if not (g and type(rec) == "table") then return end
+    local nm = PX.garageName(g, rec)
+    askInline(string.format(T("Apagar %s da garagem? Enter: sim · Esc: não", "Delete %s from the garage? Enter: yes · Esc: no"), nm), function()
+        local okD, done, why = pcall(g.Delete, rec.id)
+        if okD and done then
             S.status, S.statusErr = T("Registro apagado.", "Saved car deleted."), false
         else
             S.status, S.statusErr = T("Não foi possível apagar.", "Could not delete."), true
-            log("apagar falhou: " .. tostring(why))
+            log("apagar da garagem falhou: " .. tostring(okD and why or done))
         end
         refreshTabs()
     end)
@@ -3242,6 +3811,13 @@ local function onKey(name)
     if name == "g" then
         if S.open then return close("G") end
         if rawget(_G, "MAFIABODYSHOP_TEST_MODE") then return end
+        -- A garagem (MafiaGarage) também usa G: perto de uma garagem, com o aviso dela na tela,
+        -- a tecla é dela e a oficina móvel não abre (notes/garage.md, "Tecla").
+        local garage = rawget(_G, "MafiaGarage")
+        if type(garage) == "table" and type(garage.OwnsKey) == "function" then
+            local okK, owns = pcall(garage.OwnsKey, "G")
+            if okK and owns then return false end
+        end
         -- Com oficinas cadastradas, o G só abre se a "oficina móvel" estiver ligada no F12.
         if #CONFIG.SHOPS > 0 and not CONFIG.MOBILE then
             log("G desligado: use a vaga da oficina (E). Ligue \"Oficina móvel\" no F12.")
@@ -3418,8 +3994,16 @@ local function registerMenu()
           values = CONFIG.PRICE_OPTIONS.price_plate, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_plate) },
         { id = "price_roof", name = T("Preço: capota", "Price: roof"), key = "roof",
           values = CONFIG.PRICE_OPTIONS.price_roof, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_roof) },
-        { id = "price_wheels", name = T("Preço: rodas", "Price: wheels"), key = "wheels",
-          values = CONFIG.PRICE_OPTIONS.price_wheels, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_wheels) },
+        { id = "price_rim", name = T("Preço: aro", "Price: rims"), key = "rim",
+          values = CONFIG.PRICE_OPTIONS.price_rim, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_rim) },
+        { id = "price_tire", name = T("Preço: pneu", "Price: tires"), key = "tire",
+          values = CONFIG.PRICE_OPTIONS.price_tire, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_tire) },
+        { id = "price_part", name = T("Preço: peça (tirar/recolocar)", "Price: part (remove/refit)"), key = "part",
+          values = CONFIG.PRICE_OPTIONS.price_part, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_part) },
+        { id = "price_kit", name = T("Preço: kit", "Price: kit"), key = "kit",
+          values = CONFIG.PRICE_OPTIONS.price_kit, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_kit) },
+        { id = "price_accessory", name = T("Preço: acessório", "Price: accessory"), key = "accessory",
+          values = CONFIG.PRICE_OPTIONS.price_accessory, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_accessory) },
     }
     for _, opt in ipairs(priceOpts) do
         local key = opt.key
@@ -3441,6 +4025,16 @@ local function registerMenu()
         set = function(v)
             local n = tonumber(v)
             if n and n > 0 then CONFIG.ENGINE_PRICE_MULT = n end
+        end,
+    }
+    options[#options + 1] = {
+        id = "perf_price_mult", name = T("Preço: desempenho", "Price: performance"), kind = "choice",
+        values = CONFIG.PRICE_OPTIONS.perf_price_mult,
+        labels = multLabels(CONFIG.PRICE_OPTIONS.perf_price_mult),
+        get = function() return CONFIG.PERF_PRICE_MULT end,
+        set = function(v)
+            local n = tonumber(v)
+            if n and n > 0 then CONFIG.PERF_PRICE_MULT = n end
         end,
     }
     options[#options + 1] = {
@@ -3579,12 +4173,30 @@ _G.MafiaBodyshop = {
         return out
     end,
 
-    -- Rodas: só marca provado com mudança real de mesh + restauração. Ver TestWheels acima.
-    TestWheels = function(opts) return try("TestWheels", TestWheels, opts) end,
-    WheelsProven = function() return S.wheelsProven == true, S.wheelProof end,
+    -- Lógica pura para os testes (tests/bodyshop_logic.lua). Nada aqui toca UObject.
+    _test = {
+        composeUpgrade = PX.composeUpgrade, normalizePerf = PX.normalizePerf,
+        normalizeRecord = normalizeRecord, partAllowed = PX.partAllowed, partLabel = PX.partLabel,
+        perfLevelPrice = PX.perfLevelPrice,
+    },
 
-    -- Registro local (CARROS SALVOS)
-    SaveCurrent = function(name, overwriteId) return saveCurrentCar(name, overwriteId) end,
+    -- Visual completo para a garagem (MafiaGarage): a aba CARROS SALVOS é a garagem.
+    --   CaptureLook(v) -> look | nil, motivo   (pintura, placa, capota, sujeira, motor, aro, pneu,
+    --                                           kit, peças, acessórios, desempenho + model/modelClass)
+    --   ApplyLook(v, look, spawned?) -> ok, motivo   (só carro do mesmo modelo)
+    CaptureLook = function(v)
+        local ok, look, why = pcall(PX.captureLook, v)
+        if ok then return look, why end
+        log("ERRO em CaptureLook: " .. tostring(look)); return nil, "falha ao ler o visual"
+    end,
+    ApplyLook = function(v, look, spawned)
+        local ok, done, why = pcall(PX.applyLook, v, look, spawned)
+        if ok then return done == true, why end
+        log("ERRO em ApplyLook: " .. tostring(done)); return false, "falha ao aplicar o visual"
+    end,
+
+    -- Registro ANTIGO (bodyshop_saved.json, só leitura): importado uma vez pela garagem.
+    LegacySaved = function() return PX.legacySaved() end,
     ListSaved = function()
         local out = {}
         for _, r in ipairs(S.saved) do
@@ -3594,8 +4206,6 @@ _G.MafiaBodyshop = {
         return out
     end,
     ApplySavedCar = function(idOrRec, vehicle) return applySavedToCurrent(idOrRec, vehicle) end,
-    SpawnSavedCar = function(idOrRec) return spawnSavedCar(idOrRec) end,
-    DeleteSaved = function(id) return deleteRecord(id) end,
     SavedPath = function() return savePath() end,
 
     -- Oficinas cadastradas, no formato que o MafiaMapMarkers consome (id/name/desc/loc/rot).
@@ -3617,7 +4227,7 @@ _G.MafiaBodyshop = {
         return out
     end,
 
-    -- Stub honesto: a garagem nativa não tem API de guardar carro (pesquisa 2026-11-27).
+    -- Guarda o carro na garagem do mod (MafiaGarage.Store; perto de uma garagem do mapa).
     StoreInNativeGarage = function(v) return StoreInNativeGarage(v) end,
 }
 

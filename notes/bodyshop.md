@@ -180,6 +180,18 @@ Não reabri o jogo; o carro/spawner de teste morreram com o processo (nada a lim
   `funcs()` no objeto errado derrubou o jogo. Sempre usar `.../BP_X.BP_X_C` completo e validar o
   tipo antes de `funcs/props/path`.
 
+## 2026-11-28 — CARROS SALVOS virou a aba GARAGEM (MafiaGarage)
+
+> Substitui o registro local descrito abaixo. A aba agora lista os registros da MafiaGarage
+> (`notes/garage.md`): registrar/atualizar o carro aberto, aplicar visual (mesmo modelo),
+> retirar um guardado e apagar. O bodyshop fornece `CaptureLook(v)` / `ApplyLook(v, look,
+> spawned?)` (visual completo, inclusive peças/desempenho/motor) e `LegacySaved()` (importação
+> única). O `bodyshop_saved.json` só é lido (cópia de segurança); `SaveCurrent`, `SpawnSavedCar`
+> e `DeleteSaved` saíram da API; `StoreInNativeGarage(v)` delega para `MafiaGarage.Store`. G da
+> oficina móvel não abre quando `MafiaGarage.OwnsKey("G")` (aviso da garagem na tela).
+> Câmera: os dois `ExecuteWithDelay` do `tryDestroy` viraram `ExecuteInGameThreadWithDelay`
+> (crash de heap Lua das 18:22, `notes/crash-2026-11-28-1822.md`).
+
 ## 2026-11-27 — registro local, CARROS SALVOS, PLACA/CAPOTA, RODAS atrás de TestWheels
 
 Decisões do usuário aplicadas neste dia. **Nada foi testado ao vivo nesta rodada** (por ordem:
@@ -273,6 +285,9 @@ rodando a versão anterior até o coordenador rodar `scripts/build-freeride.ps1`
 
 ### Aba RODAS — oculta até prova
 
+> **REMOVIDA em 2026-11-28.** TestWheels/WheelsProven e a aba RODAS saíram do módulo (o caminho B
+> passava TSoftObjectPtr: risco de crash). Substituídas por ARO/PNEU; ver a seção do fim.
+
 - A aba **não aparece** por padrão. Não há placeholder de CONFIG. `_G.MafiaBodyshop.TestWheels(opts)`
   devolve uma tabela de resultado (`ok`, `components`, `names`, `wheelVisualType`, `a`, `b`,
   `changed`, `restored`, `proven`, `reason`). **Ordem de segurança (2026-11-27): A primeiro; B só
@@ -312,7 +327,7 @@ rodando a versão anterior até o coordenador rodar `scripts/build-freeride.ps1`
 
 ### API pública (novas entradas)
 
-`TestWheels(opts)`, `WheelsProven()`, `SaveCurrent(name?, overwriteId?)`, `ListSaved()`,
+`SaveCurrent(name?, overwriteId?)`, `ListSaved()`,
 `ApplySavedCar(id|rec, veículo?)`, `SpawnSavedCar(id|rec)`, `DeleteSaved(id)`, `SavedPath()`,
 `StoreInNativeGarage(v)`. Continuam `Config`, `State`, `IsOpen`, `OpenFor`, `OpenNearby`, `Close`,
 `Key`, `Rows`.
@@ -477,3 +492,141 @@ sozinho — é o teste da câmera sem depender de vaga cadastrada).
    volta à câmera do jogador (log).
 5. Só então preencher `CONFIG.SHOPS`, rebuildar e desligar o móvel por default.
 
+
+## 2026-11-28 — Peças estilo Benny's: sonda ao vivo
+
+Sonda: `production/qa/live/bodyshop_parts_probe.lua` (`_G.BPP`, carregar com `bridge.py -f`; cada
+comando seguinte começa com `BPP.out=print`). Carro de teste: `BP_Dufort30` spawnado pela sonda.
+
+**Provado ao vivo:**
+- **Aros e pneus**: o Dufort 30 usa `SM_Disc_01` + `SM_Tire_01` (universais). `SetStaticMesh` em
+  `WheelMeshFL/FR/BL/BR` (aro) e `TireFL/FR/BL/BR` (pneu) troca o visual na hora; restaurar
+  funciona. Testados `SM_disc_03`, `SM_disc_05`, `SM_Disc_07`, `SM_tire_offroad`. A nota antiga
+  ("só existe um mesh de roda") estava errada: há 7 aros e 4 pneus em `_Universal`.
+  Evidência: `production/qa/evidence/bodyshop-wheels-2026-11-28.png`.
+- **Tirar peças**: `GetPartsComponent():GetExternalParts()` lista 13 peças no Dufort (lanternas,
+  retrovisores, buzina, faróis, molduras do para-brisa, manivela, galão de óleo, escapamento), com
+  `PartType` e `DataTableRowName`. `FindPartComponentByName(FName)` + `SetVisibility(false,true)`
+  esconde (reversível). Evidência: `bodyshop-hide-parts-2026-11-28.png`.
+- **Acessório de outro carro**: `AddComponentByClass(StaticMeshComponent, false, xf, false)` +
+  `SetCollisionEnabled(0)` + `SetStaticMesh(SM_CelesteMark2_BackupWheel)` prende o estepe do
+  Celeste na traseira do Dufort (rel. -240,0,80, yaw 90). Posição é por modelo (ajuste manual).
+- **Desempenho**: `SetUpgradeState` é **multiplicador** sobre a base: tudo 1.0 = sem mudança;
+  `VehicleMass=1.3` -> massa 1306 -> 1691 kg; voltar a 1.0 -> 1308 kg. Torque/mola não aparecem
+  nas propriedades legíveis (aplicados internamente): efeito na direção ainda **não medido**.
+- `Variants` do Dufort 30 = 0.
+
+**Lições:** guardar UClass de `LoadAsset` sem fixar derrubou o jogo (14:08:36,
+`BeginDeferredActorSpawnFromClass`) — a sonda agora carrega a cada uso. Teleportar o jogador armado
+para a rua atraiu tiro de carabiniere (morte 2x); a sonda spawna o carro remoto e usa câmera própria.
+
+**Modo fantasma de teste** (`BPP.Ghost(true)`): esvazia
+`SightTargetComponent.DetectionPointSocketNames` (5 sockets) e `bCanBeDamaged=false`, reaplicado a
+cada 2 s. Ligado em 28/11 ~14:3x a pedido do usuário; eficácia contra IA já engajada não medida.
+
+## 2026-11-28 — Benny's implementado no módulo (só estático; teste ao vivo pendente)
+
+Abas, nesta ordem, cada uma só se o carro suportar: PINTURA, INTERIOR, **ARO**, **PNEU**,
+**PEÇAS**, **KIT**, **ACESSÓRIOS**, MOTOR, **DESEMPENHO**, PLACA, CAPOTA, CARROS SALVOS. A barra
+mostra até `CONFIG.MAX_VISIBLE_TABS` (6) abas em volta da atual, com ‹ › quando há mais.
+
+| Aba | Aparece se | Linhas (`kind`) | Chamada provada |
+|-----|-----------|-----------------|-----------------|
+| ARO | carro tem `WheelMeshFL/FR/BL/BR` | `rim`: "De série" + `CONFIG.RIMS` (7) | `SetStaticMesh` |
+| PNEU | carro tem `TireFL/FR/BL/BR` | `tire`: "De série" + `CONFIG.TIRES` (3; `SM_tire_02` só se carregar, `verify=true`) | `SetStaticMesh` |
+| PEÇAS | alguma peça externa casa `PART_ALLOW` e não `PART_DENY` | `part`: "Remover: X" / "Recolocar: X" | `FindPartComponentByName(FName)` + `SetVisibility` |
+| KIT | `CONFIG.KITS[modelo]` existe (só CelesteMark2, "Kit Corrida") | `kit`: "De série" + kits | `SetStaticMesh` nas peças |
+| ACESSÓRIOS | algum item de `CONFIG.ACCESSORIES` tem `fits[modelo]` (só Dufort30, "Estepe traseiro") | `acc`: "Instalar: X" / "Remover: X" | `AddComponentByClass` + `K2_DestroyComponent` |
+| DESEMPENHO | sempre (todo `AH13Vehicle` tem `SetUpgradeState`) | `perf`: "Freios — Série/Nível I/II/III" etc. | `SetUpgradeState` (struct inteira) |
+
+**Dados em CONFIG:** `RIM_COMPONENTS`, `TIRE_COMPONENTS`, `RIMS`, `TIRES`, `PART_ALLOW`,
+`PART_DENY`, `PART_LABELS`, `KITS`, `ACCESSORIES` (+ `ACCESSORY_TAG_PREFIX`), `PERF_FIELDS` (22),
+`PERF_ADDITIVE` (`SuspSwayBarAdd`), `PERF_LEVEL_NAMES`, `PERF_CATEGORIES`, `PERF_PRICES`
+(300/700/1200), `PERF_PRICE_MULT`. `PRICES` ganhou `rim` 200, `tire` 120, `part` 50, `kit` 600,
+`accessory` 180 (perdeu `wheels`). F12/`[bodyshop]`: `price_rim`, `price_tire`, `price_part`,
+`price_kit`, `price_accessory`, `perf_price_mult` (saiu `price_wheels`). "De série" e remover
+acessório são grátis; tirar e recolocar peça cobram `part`.
+
+**Estado por carro na sessão:** `S.modsByCar[addr:nome]` (mesma chave do motor) = `{ stock =
+{ wheels, kit } (caminhos dos meshes de série, fixados no RootSet na primeira leitura), rim, tire,
+kit, hidden, acc, accComps (refs dos componentes criados), perf }`. `S.original.mods` aponta para
+a mesma tabela; a compra grava nela e a prévia fica em `S.pending.rim/tire/kit/part/acc/perf`
+(peça/acessório/desempenho: uma prévia por vez). Fechar ou aplicar registro chama
+`revertAllPending`, que devolve cada aspecto ao estado pago. Os acessórios levam a tag
+`FName("MafiaBodyshopAcc:<id>")`; ao criar o registro do carro (só ao abrir), uma varredura
+`K2_GetComponentsByClass(StaticMeshComponent)` acha os nossos que sobreviveram a um Ctrl+R.
+
+**Registro (`bodyshop_saved.json`):** campos opcionais `rim`, `tire`, `kit` ("stock" ou id),
+`hiddenParts` [comp], `accessories` [id], `perf` {cat=nível}. Registro antigo sem eles carrega e
+aplica como antes, sem tocar nas peças do carro de destino.
+
+**Removido:** aba RODAS, `TestWheels`, `WheelsProven`, `WHEEL_COMPONENT_NAMES`,
+`WHEEL_TEST_MESH_PATH` (o caminho B passava TSoftObjectPtr).
+
+**Limite de 200 locais:** o chunk principal já tinha 193 locais; as funções novas ficam na tabela
+`PX` (o arquivo não carregava com elas como locais: "too many local variables").
+
+**Verificação estática:** `luaparser 4.2.0` OK (fonte e bundle); carga real em Lua 5.4 (lupa, com
+stubs do UE4SS) OK; teste puro `mods/lua/MafiaBodyshop/tests/bodyshop_logic.lua` 180 ok / 0
+falhas (composição da struct, preço por nível, registro antigo/novo, filtro e rótulos de peças);
+um mutante (aditivo como multiplicador + sem `PART_DENY`) dá 2 falhas.
+
+**Não verificado ao vivo (testar):**
+- O painel com 12 abas e a janela ‹ ›; rótulos de PEÇAS no Dufort e no Celeste.
+- `ComponentTags` escrito por Lua e lido de volta; `K2_GetComponentsByClass` (retorno TArray) —
+  nunca chamado ao vivo neste workspace.
+- `SM_tire_02` (pasta `parts` minúscula) carregar e caber no aro.
+- Desempenho: efeito real de freio/suspensão/aderência/câmbio/blindagem ao dirigir (só a massa foi
+  medida). `ImpactDamage`/`ImpactDeform` com o MafiaVehicleDamage ligado.
+- Aplicar registro com peças num carro trazido (spawner) logo depois do spawn.
+- Depois de um Ctrl+R o "de série" vira o que o carro tinha na hora (aro/pneu/desempenho não têm
+  leitura de volta); peças escondidas por nós antes do Ctrl+R somem da lista (o jogo as vê
+  escondidas e o módulo só lista peças visíveis ou escondidas por ele).
+
+### Verificado ao vivo (2026-11-28 ~14:50–15:00, módulo real no canal z)
+
+- `dofile` do bundle carregou sem erro; teste puro **no jogo** (Lua 5.4 real):
+  `bodyshop_logic: 180 ok, 0 falhas`.
+- **Bug antigo corrigido**: `classPathOf` só tirava o prefixo `Class `; carros BP vêm como
+  `BlueprintGeneratedClass /Game/...`, então `modelKey`/`modelClass` eram nil para todo carro
+  (sem ACESSÓRIOS/KIT; registro gravava `modelClass=""`). Agora aceita qualquer prefixo.
+- Dufort 30: 11 abas (PAINT, INTERIOR, RIMS 8, TIRES 4, PARTS 9, ACCESSORIES 1, ENGINE, PERFORMANCE
+  20, PLATE, ROOF, SAVED CARS). `SM_tire_02` carregou.
+- Compra pela API de teclas (Enter): aro Arame −200, pneu de terra −120, remover para-brisa −50,
+  estepe −180, freios nível I −300; débito real no MafiaEconomy. Após Esc, tudo continuou no
+  carro. Evidência: `production/qa/evidence/bodyshop-benny-buy-2026-11-28.png`.
+- Registro: `bodyshop_saved.json` gravou `rim`, `tire`, `hiddenParts`, `accessories`,
+  `perf{brakes=1}`, `modelClass` correto. `ApplySavedCar` num Dufort novo reproduziu aro, pneu e
+  estepe (`bodyshop-benny-saved-apply-2026-11-28.png`).
+- KIT Celeste (600 D, acima de 300): abriu `MafiaUI.Confirm`; cancelar não debitou; prévia aplicada
+  e revertida ao fechar (`bodyshop-benny-kit-2026-11-28.png`). **Aceitar a confirmação não foi
+  testado** (a API só fecha como "não").
+- Estepe no Dufort recalibrado ao vivo: Z=80 flutuava; agora X=-220, Z=35.
+- Rótulo `SM_Dufort30WindowFrame2` = "Para-brisa (peça 2)" (antes saía "Windshield 2").
+- Limpeza: registro de teste apagado, 850 D de teste devolvidos, carro de teste removido.
+
+**Ainda não verificado:** efeito ao dirigir de cada categoria de DESEMPENHO; blindagem x
+MafiaVehicleDamage; barra de abas com ‹ › na tela (o HighResShot não captura UI); aceitar o Confirm;
+`Trazer` (spawn assíncrono) com os campos novos; tecla G/E física.
+
+**Build:** sem `pwsh` na máquina, `build-freeride.ps1` no PowerShell 5.1 corrompe o "Não" do
+cabeçalho gerado de todos os bundles; reverter os que só mudaram no cabeçalho.
+
+## 2026-11-28 — Garagem nativa: caminho B (UGarageSubsystem) investigado, só leitura
+
+- `UGarageSubsystem` (H13Vehicles.hpp:796) tem uma garagem configurada, `Garage.Default`
+  (`Default__GarageSubsystemSettings.GarageList`). Ao vivo: 21 slots, `CurrentSlotIdx=1`, sem
+  `StageActor`. Cada `FGarageSlot` é **só** `TSoftClassPtr<AActor> StoredAsset`: nenhum estado de
+  carro. Os 21 são um catálogo alfabético de classes (inclui `_Story`, `_Intermezzo`, WineCart,
+  HorseCarriage, Extreme_RaceCar). Leitura do soft ptr: `TSoftObjectPtrUserdata` é opaco no UE4SS;
+  `KismetSystemLibrary:Conv_SoftClassReferenceToString(slot.StoredAsset)` (valor lido do jogo)
+  devolveu o caminho sem crash.
+- A garagem do Enzo (`BP_Garage_C`) **não usa** esse subsistema: monta a lista de `DT_Vehicles` +
+  `DT_Garage` + `DT_GarageLiveries`, chaveada por `VehicleId` (FName) e filtrada pelas tags de
+  economia (`BPFL_Economy.IsEconomyItemAvailableGarage`). Campos: `Vehicle List`, `Shop Vehicle List`,
+  `CurrentVehicleRowName`, `CurrentVehicleLiveryID`, `DebugUnlockAll`, `IsCarcyclopedia`.
+- O save de perfil guarda por modelo só `VehicleLiveries`, `VehicleRoofs`, `VehicleDirt/Rust/Mud`
+  (H13SaveGame.hpp:398-405). Nada guarda uma instância personalizada.
+- **Conclusão:** não há como pôr um carro personalizado como item próprio na lista nativa sem
+  injetar linhas de DataTable (alto risco). O viável é o caminho A: ao retirar o modelo na garagem
+  do Enzo, aplicar o visual salvo no carro gerado (gancho no spawn; ainda não sondado).

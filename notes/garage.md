@@ -1,16 +1,140 @@
-# Garagem e carros do jogador (MafiaGarage, Módulo A da economia) — REMOVIDO EM 2026-11-26
+# Garagem do jogador (MafiaGarage) — REVIVIDA EM 2026-11-28 com outro propósito
 
-> **Decisão do usuário (2026-11-26): módulo removido do build e do carregamento.** A garagem
-> persistente ficou redundante: o jogo já tem a garagem do Enzo (lockup do Free Ride) com todos os
-> carros, e a compra de carros também saiu (o jogo já vende na loja do Pasquali). O fonte e o
-> `garage.json` ficam no repositório como histórico; nada é apagado. `notes/ECONOMY_SPEC.md` fica
-> como registro da fase 2; o contrato atual do MafiaEconomy está em `notes/economy.md`.
+> **Histórico.** Em 2026-11-26 o usuário removeu a garagem persistente (carros do jogador
+> persistentes na rua, limite, "carro dirigido vira seu"): era redundante com a garagem nativa do
+> Enzo. Em 2026-11-28 o pedido foi outro: **uma segunda tecla nas garagens do mapa para guardar e
+> retirar carros**, de preferência como ação nativa ("o jogo mostra 2 teclas para ações
+> diferentes"), e a aba CARROS SALVOS do bodyshop virando a própria garagem (uma fonte só). O
+> módulo voltou ao build com esse comportamento; o de antes não volta.
 
-Mod: `mods/lua/MafiaGarage/Scripts/main.lua` (+ `enabled.txt`). Rodava como módulo `garage` do
-MafiaFreeRide (mesmo estado Lua; entrada no `scripts/build-freeride.ps1`). Menu F12: seção `garage`
-do `config.ini` (`enabled`, `world_limit` 0/3/5/8/10, `capacity` 6/12/20/40, `own_on_drive`,
-`missions`, padrão desligado). Nenhuma tecla nova: **E** perto da garagem abre o painel (painel
-genérico `_G.MafiaMenu.OpenPanel`). Contrato com o MafiaEconomy em `notes/ECONOMY_SPEC.md`.
+Mod: `mods/lua/MafiaGarage/Scripts/main.lua` (módulo `garage` do MafiaFreeRide; entrada em
+`scripts/build-freeride.ps1` e na lista `MODULES` do loader, logo depois do `bodyshop`).
+Teste puro: `mods/lua/MafiaGarage/tests/garage_logic.lua`.
+
+## Comportamento
+
+- **Dirigindo** perto de uma garagem (carro a até `storeRadius` do ponto, ou a 15 m do ponto de
+  saída) aparece `G — GUARDAR CARRO`. G: o carro precisa estar quase parado (2 m/s), não ser
+  carcaça nem de missão, e o jogador ser o motorista. O jogador desce pela saída nativa
+  (`NeroVehicleDismountAsyncAction:DismountCharacterFromVehicle`, opção F12 "Descer do carro ao
+  guardar"; sem ela, aviso "saia do carro"). Com o jogador a pé e o carro vazio, o carro é lido e
+  destruído e entra na lista. 20 s sem descer, outro carro ou G de novo: cancela.
+- **A pé** na garagem: G (ou a tecla secundária nativa no Enzo) abre a lista (painel do
+  MafiaMenu): `Guardar: <último carro>` se ele está parado na garagem e vazio, e `Retirar: <carro>`
+  para cada registro (motor e tanque). Retirar cria o carro na rua da garagem (spawner do jogo,
+  ~1-2 s), aplica tudo, destrava e liga o motor ao entrar.
+- **Garagem do Enzo**: o E nativo continua abrindo a tela de garagem do jogo. A ação SECUNDÁRIA do
+  `BP_Garage_C.Interaction` é ligada pelo mod (texto "Guardar / retirar carro"; a tecla é a
+  `IA_Interact_Secondary` do jogo) e tratada no gancho
+  `/Script/H13InteractionSystem.H13InteractableComponent:OnInteractionInputStarted` com tipo 1,
+  filtrado pelo endereço do componente que ligamos. Com ela ativa, o aviso G a pé não aparece lá.
+  Dirigindo, vale o aviso G (a interação nativa é a pé).
+- Registros ficam até serem apagados. `status = "stored"` (na garagem) ou `"out"` (na rua, ligado
+  ao ator pelas tags). Um `out` com o carro vivo não sai de novo ("já está na rua"); um `out` cujo
+  carro sumiu (jogo reiniciado, destruído, vendido) aparece como "(perdido)" e pode ser retirado
+  de novo com o último estado gravado.
+
+## Tecla (decisão e arbitragem)
+
+- `CONFIG.KEY = "G"` (config.ini `[garage] key = G`; registrada uma vez por estado Lua: trocar
+  exige reiniciar o jogo). Teclas dos mods hoje: E (roubo/saque/oficina/desmanche), F12,
+  setas/Enter/Esc, H/R/X (aliados), H/J/K/L (jobs), B (polícia), Ctrl+F5..F8 (DevTools). G era só
+  a oficina móvel do bodyshop (`CONFIG.MOBILE`, ligada enquanto não há oficinas fixas).
+- **Arbitragem**: a garagem só age no G quando o aviso dela está na tela (ou com o painel dela
+  aberto / guardar em andamento). O `onKey("g")` do bodyshop pergunta
+  `MafiaGarage.OwnsKey("G")` antes de abrir a oficina móvel; true = não abre. Fora das garagens o
+  G continua sendo a oficina móvel. Com o bodyshop, o menu F12 ou outro painel aberto, o aviso da
+  garagem some e o G não é dela.
+
+## Garagens (`CONFIG.GARAGES`)
+
+| id | pos (jogador / centro) | spawn (saída) | estado |
+|---|---|---|---|
+| `enzo` | (263, -55558, 15573): ponto da interação nativa | (-5871, -54571, 15424, yaw -125): rua verificada em 26/11, ~60 m | pos e secundária **verificadas** 28/11; spawn **a recalibrar** mais perto |
+| `torrisi` | (92766, -96072, 16221): o prédio `BPP_PLA_SideBuildings_Garage_01_C` | nenhum | **não verificado** (nunca teleportar: cai do chão antes do streaming) |
+| `pasquali_gas` | (-102381, 81582, 3604): o ponto `fence_pasquali` | nenhum | **não verificado** como garagem |
+| `pasquali_store` | desconhecido (ícone `The_Fence`) | nenhum | `enabled = false` até calibrar |
+
+- Sem `spawn`, a retirada usa o ponto onde o último carro foi **guardado** naquela garagem
+  (`spots[garagem]` no arquivo, gravado a cada Store: um lugar onde um carro estava de pé). Sem
+  nenhum, recusa com "sem ponto de saída nesta garagem". Ocupado: desloca 7/14 m ao longo do yaw.
+- Raios: `promptRadius` (a pé, cm), `storeRadius` (carro), `SPAWN_ACCEPT_RADIUS` 15 m em volta do
+  spawn, `PANEL_CLOSE_RADIUS` 30 m.
+- **Calibração**: `MafiaGarage.MarkHere("torrisi")` imprime `pos = {...}` (jogador) e
+  `spawn = {...}` (carro atual/último a até 30 m, com yaw) prontos para colar; só imprime.
+- **Mapa**: `MafiaGarage.Shops()` entra no `shopList()` do MafiaMapMarkers; só garagens
+  `enabled` + `verified` (+ `marker ~= false`): hoje só a do Enzo.
+
+## Registro e arquivo
+
+- Arquivo: `MafiaFreeRide/economy/garage_cars.json` (fallback ao lado do `config.ini`; o
+  `economy/garage.json` schema 1 do módulo antigo não é lido nem apagado). JSON
+  `{ schema = 2, nextId, cars = [record], spots = {garagem = {X,Y,Z,Yaw}}, migrated }`. Gravação
+  atômica (`.tmp`, `.bak`, rename); ilegível vira `.corrupt-<data>` e o próximo candidato
+  (`.bak`, `.tmp`) é lido.
+- `record = { id = "g<n>", model (chave, ex. Dufort30), modelClass (caminho da classe), spawner,
+  label? (nome dado no bodyshop antigo), look, condition = {engine, body, fuel}, status, garage,
+  origin ("garage"|"bodyshop"), legacyId?, savedAt, storedAt }`.
+- `look` = os campos do registro do bodyshop: `exterior, interior, livery, plate{l1..l4,color},
+  roof, dirt, mud, rust, burn, wetness, engineStage, rim, tire, kit, hiddenParts, accessories,
+  perf`. Ausente = não mexe. Lido por `MafiaBodyshop.CaptureLook(v)` e aplicado por
+  `MafiaBodyshop.ApplyLook(v, look, true)`; sem o bodyshop, o básico (cores, livery, placa,
+  sujeira, capota) pelos getters/setters da tabela abaixo. Depois do visual: combustível, motor,
+  lataria, destravar, `bStartEngineOnEntry`, tags e `vehicle_state_applied` (o MafiaVehicleDamage
+  rebaseia; senão a diferença vira "batida", incidente 21:38 de 26/11).
+- **Importação do bodyshop**: no primeiro passo com o bodyshop carregado,
+  `MafiaBodyshop.LegacySaved()` (registros normalizados do `bodyshop_saved.json`) vira registros
+  `origin = "bodyshop"`, guardados, com o nome antigo como `label`. `migrated.bodyshop = {at,
+  count}` marca: nunca repete. O `bodyshop_saved.json` não é alterado (cópia de segurança) e o
+  bodyshop não grava mais nele. No disco do usuário o arquivo tinha 0 carros em 28/11.
+
+## Aba GARAGEM do bodyshop (antes CARROS SALVOS)
+
+Lista os registros da garagem pela API: `Registrar este carro na garagem` / `Atualizar na
+garagem: X` (o carro fica na rua, status `out`), `Aplicar visual: X` (registros do mesmo modelo;
+grátis, como antes), `Retirar: X` (guardados; nasce no spawn da vaga ou 8 m à frente do jogador)
+e `Apagar: X` (com confirmação). Garagem desligada: aviso "A garagem está desligada (F12:
+Garagem)" e nenhuma ação.
+
+## O que foi largado do módulo antigo (e por quê)
+
+- Carros persistentes na rua (virtualizar/recriar a 150/250 m, queda do mundo, posição a cada
+  10 s): o pedido é guardar/retirar; manter carros vivos pelo mapa era a parte redundante.
+- `world_limit` e reboque do excedente; `own_on_drive` ("carro dirigido vira seu"); `Own` no
+  `car_stolen`; soltar carro roubado com a garagem cheia: existiam para a persistência na rua.
+  Agora um carro só vira registro quando o jogador guarda ou registra.
+- Lockup do DLC como garagem: não verificado e fora da lista do usuário.
+- Readoção por varredura de tags ao carregar: desnecessária, as tags no ator bastam (Store e
+  RecordIdOf leem a tag). Ficou só a limpeza de spawners `MafiaGarageSpawner` órfãos.
+- Mantido: leitura/aplicação de estado, tickets do spawner, JSON e gravação, recarga segura, modo
+  de teste (`_G.MAFIAGARAGE_TEST_MODE`, grava só com `_G.MAFIAGARAGE_SAVE_PATH`), painel, `ErrText`.
+
+## API (`_G.MafiaGarage`)
+
+`Store(v, {anywhere?, garage?})`, `Register(v)`, `Retrieve(id, {location?, garage?, callback?})`,
+`Delete(id)`, `List()`, `Get(id)`, `RecordIdOf(v)`, `DisplayName(rec)`, `ErrText(err)`,
+`IsEnabled()`, `SetEnabled(b)`, `OwnsKey(name)`, `NearestGarage(pos?)`, `OpenPanel(garageId?)`,
+`PanelRows(garageId)`, `PanelSelect(row)`, `Key()`, `Tick()`, `Save()`, `Shops()`, `MarkHere(id?)`,
+`Native()` (diagnóstico da secundária), `_test` (lógica pura). Eventos: `vehicle_stored`,
+`vehicle_retrieved`, `vehicle_lost {reason="deleted"}`, `vehicle_state_applied`.
+
+F12 (`[garage]`): `enabled`, `capacity` 12/20/40/80 (padrão 40), `auto_exit`, `native_secondary`,
+`missions` (padrão desligado: fora do Free Ride/job a garagem não age).
+
+## Segurança
+
+- O único `FindFirstOf("BP_Garage_C")` roda a cada 2 s **só** a menos de 150 m da garagem do Enzo
+  e só enquanto o ator não está em cache (achado, para). O cache (ator, componente, secundária) é
+  revalidado com `valid()` + endereço + nome antes de cada uso; longe (>150 m) ou troca de mundo,
+  é esquecido sem tocar nele. O achado precisa estar a até 50 m do anchor.
+- O gancho registra uma vez por estado Lua (`_G.MAFIAGARAGE_hookRegistered`) e só compara o tipo e
+  o endereço do componente; a ação roda em `ExecuteInGameThread` pelo despacho atual
+  (`_G.MAFIAGARAGE_DISPATCH`), então `dofile` troca o código sem duplicar.
+- Veículos nunca ficam guardados entre passos (endereço + nome; `GetAllActorsOfClass` só em ação
+  pontual ou com spawn/guardar em andamento). Nenhum `ExecuteWithDelay`/`LoopAsync` (o thread
+  assíncrono corrompeu o heap Lua, minidump de 28/11 18:22): só `LoopInGameThreadWithDelay`.
+- Desligar no F12 desliga a secundária nativa (`SetInteractionEnable(false, 1)`,
+  `SetCurrentState(0)`), esconde o aviso, fecha o painel e cancela o guardar.
 
 ## O que o jogo expõe num veículo (verificado ao vivo, canal y, 26/11 ~21:30)
 
@@ -26,153 +150,35 @@ genérico `_G.MafiaMenu.OpenPanel`). Contrato com o MafiaEconomy em `notes/ECONO
 | Capota | `GetVehicleRoofState()` (bool) | `SetVehicleRoofState(bool, instant)` | só leitura testada |
 | Motor (ratio) | `GetHealthRatio()` | `SetHealthRatio(f, true)` | ok (fumaça < 0,5, fogo em 0: `vehicle-damage.md`) |
 | Lataria | `H13Health:GetHealth()/GetMaxHealth()` (máx. 50) | atributo `H13Health.HealthAttributeSet.Health` `BaseValue`/`CurrentValue` | 35/50 lido de volta |
-| Combustível | `GetFuelLevel()` (0..1; `H13VehicleFuel.FuelCapacity = 70`) | `SetFuelLevel(f)` | ok. Também `SetRefuelRate`, `AllowPlayerVehicleFuelDrain` (não usados) |
-| Reparo | | `Repair(bAlsoClean)`, `Clean()` | não chamados (são para a oficina do B) |
-| Estado salvo nativo | `FH13VehicleSavedState` (H13SaveGame.hpp) com `SaveVehicleStateToAsset`/`LoadVehicleStateFromAsset` | | **não usado**: tem TArrays e soft pointers (regra de structs). Os getters/setters cobrem o mesmo |
+| Combustível | `GetFuelLevel()` (0..1; `H13VehicleFuel.FuelCapacity = 70`) | `SetFuelLevel(f)` | ok |
+| Estado salvo nativo | `FH13VehicleSavedState` (H13SaveGame.hpp) | | **não usado**: TArrays e soft pointers (regra de structs). Os getters/setters cobrem o mesmo |
 
-Não persistido: amassados e partes quebradas (`DamageZonesState`, `PartsState`, textura de impacto),
-rodas customizadas (`SetVehicleWheelVisuals` pede TSoftObjectPtr: proibido passar de Lua), carga,
-variante (`SwitchVariantByIndex` existe, mas não há getter do índice atual).
+Peças do bodyshop (aro, pneu, kit, peças escondidas, acessórios, desempenho) não têm leitura de
+volta no carro: o bodyshop guarda o estado pago por carro na sessão (`S.modsByCar`) e o
+`CaptureLook` lê de lá; o `ApplyLook` num carro novo reinstala e atualiza esse estado.
 
-## Lockup do Free Ride
+## Verificado
 
-`BPFL_FreerideJob.IsFreerideLockupUnlocked(world, out)` → `bIsUnlocked = false` neste save. O
-`BP_FreerideExt_LockupManager_DLC_C` fica em Porto Almaro (-49717, 150186, 69). O lockup é do DLC
-(FreeRideExt). O mod só o usa como garagem quando `IsFreerideLockupUnlocked` dá true (checado a cada
-30 s). **Não verificado**: lockup destravado e os pontos `pos`/`spawn` dentro dele (`CONFIG.LOCKUP`).
+- Ao vivo em 28/11 (sonda `production/qa/live/garage_secondary_probe.lua`): ligar a secundária do
+  `BP_Garage_C` (as chamadas do `nativeApply`); o aperto dispara `OnInteractionInputStarted` com
+  tipo 1 e a tela nativa NÃO abre. Getters/setters do carro e spawn pelo spawner: módulo de 26/11.
+- Fora do jogo (lupa, Lua 5.4, stubs): `garage_logic.lua` 74 ok / 0 falha (com a regra "importa
+  uma vez" e o limite de velocidade removidos, 2 falhas: o teste pega); `bodyshop_logic.lua` 180
+  ok. Parse (luaparser) e compilação (lupa) dos fontes e bundles.
 
-## Garagem padrão (San Celeste)
+## Pendente ao vivo (não exercitado)
 
-- `pos` = o ponto de início do Free Ride, na praça (-3989, -55530, 15910). E a até 12 m abre o painel.
-- `spawn` = a estrada que passa 22 m abaixo da praça, num ponto amostrado do LivingWorldSpline
-  (-5871, -54571, 15424, sentido -125°). Ponto ocupado: desloca 7 ou 14 m ao longo da rua.
-- Um ponto anterior, 4 m ao norte da praça, recriou um carro que pegou fogo e explodiu em 10 s
-  (provavelmente nasceu dentro de algo). Na estrada, o carro assentou (Z 15475) e ficou parado sem
-  dano por 5 s.
-- Para guardar, o carro precisa estar a até 35 m de `pos` (a estrada conta). Pontos ajustáveis em
-  `CONFIG.GARAGES`.
-
-## Arquitetura
-
-- **Registros** (`record`): `id`, `model` (caminho da classe do veículo), `spawner`, `name`, `origin`
-  (`stolen`/`bought`), `appearance{exterior, interior, livery, plate{l1..l4,color}, dirt, mud, rust,
-  burn, wetness, roofCollapsed}`, `health` (lataria 0..1), `engineHealth` (ratio), `fuel` (0..1),
-  `ownedAt`, `storedAt`, `impounded` (veio pelo limite), `wrecked`.
-- **Arquivo**: `MafiaFreeRide/economy/garage.json` (fallback `MafiaFreeRide/economy_garage.json` se
-  a pasta não existir), JSON com `schema = 1`, `nextId`, `garage = [record]`,
-  `world = [{rec, loc, rot, lastUsed, wrecked?}]`. Gravação atômica igual ao config.ini (`.tmp`,
-  `.bak`, rename). Ilegível: renomeado para `.corrupt-<data>` e a garagem recomeça. Os saves do jogo
-  não são tocados.
-- **Spawn**: spawner do jogo (`BP_Spawner_Vehicle_<Modelo>_C`, LoadAsset uma vez + fixação no
-  RootSet como o tráfego). A instância é solta (`RemoveSpawnedActorInstance`) e o spawner destruído.
-  Modelo sem spawner (ex.: `BP_ShubertSixTaxi_C`): `World:SpawnActor` da classe (verificado: assentou
-  e ficou dirigível). Depois: livery, cores, placa, sujeira etc., combustível, motor, lataria,
-  `BlockAllPlayerInteractions(false)`, `bStartEngineOnEntry = true` e as tags (só se o registro tem
-  id). Por fim emite `vehicle_state_applied` (o MafiaVehicleDamage rebaseia a saúde).
-- **Carros na rua**: virtuais longe, recriados a menos de 150 m do jogador, recolhidos ao registro
-  (Describe + destruir) a mais de 250 m (o chão longe descarrega e o carro cairia). Posição
-  atualizada a cada 10 s. Queda de mais de 30 m: destruído e recriado na última posição boa. O carro
-  em que o jogador está nunca é recolhido. Limite (`world_limit`, padrão 5): o excedente mais antigo
-  (por último uso) vai para a garagem como "rebocado", só com o jogador a mais de 60 m dele. Com a
-  garagem cheia, um excedente **roubado** deixa de ser do jogador: as tags viram
-  `MafiaGarageReleased`, o carro (se vivo) fica no mundo como carro comum, com log e evento
-  `vehicle_lost {reason="released"}`. Um **comprado** nunca é solto: vai para a garagem mesmo acima
-  da capacidade. Assim `own_on_drive` não enche a rua nem a garagem sem fim.
-- **Dono**: `car_stolen` do MafiaCarTheft → `Own(v, "stolen")`. Com `own_on_drive` (padrão sim),
-  qualquer carro elegível que o jogador dirige por 3 s de jogo vira dele (cobre o E nativo em carro
-  destravado). Elegível: sem tag de missão (mesma lista do roubo) e sem ser carcaça. `Own` chama
-  `MafiaTraffic.ReleaseVehicle`.
-- **Readoção**: num estado Lua ou mundo novo, uma varredura acha os carros com `MafiaGarageVehicle`
-  e lê o id da tag `MafiaGarageId_<id>`. Id já guardado na garagem ou repetido: o carro da rua é
-  destruído. Id desconhecido: vira registro. Spawners com `MafiaGarageSpawner` são soltos e destruídos.
-- **Segurança**: nenhum `FindAllOf`/`FindFirstOf`. `StaticFindObject` só de `/Script` (cache
-  permanente). Atores guardados como endereço + nome e revalidados no `GetAllActorsOfClass` do passo.
-  Nada roda com o jogo pausado. Desligado em missão e em job (opção `missions`).
-- **Recarga**: estado em `_G.MAFIAGARAGE_S`, loop em `_G.MAFIAGARAGE_loop` (cancelado na recarga),
-  tecla E registrada uma vez (`_G.MAFIAGARAGE_DISPATCH`), ouvintes do barramento com dono
-  `MafiaGarage`. Modo de teste: `_G.MAFIAGARAGE_TEST_MODE = true` (sem loop, tecla nem menu;
-  `_G.MafiaGarage.Tick()`). Grava só se `_G.MAFIAGARAGE_SAVE_PATH` estiver definido.
-
-API completa no cabeçalho do `main.lua` e em `ECONOMY_SPEC.md`.
-
-## Verificado ao vivo (canal y, 21:30–21:45, modo de teste, arquivo de teste no scratchpad)
-
-| Teste | Resultado |
-|---|---|
-| Describe de carros do tráfego/LivingWorld | leitura completa; cores `None` |
-| Spawn com estado (Bolt: Livery_B, Green/Beige, placa 1-2-3-4 branca, dirt 0,8, rust 0,5, mud 0,2, fuel 0,5, motor 0,6, lataria 0,7) | 1ª vez as cores saíram NavyBlue/LightBlue (a livery sobrescreve): ordem corrigida. Depois, **Describe → destruir → Spawn → Describe** deu todos os campos iguais |
-| Own → Store → List → Retrieve | `v1 bought` guardado, lista com 1, retirado na garagem, arquivo gravado com o registro |
-| Painel | `Interact()` (o mesmo código do E) abriu `garage` com "Retirar: Dufort 30 = motor 100% tanque 35% (rebocado)". `MafiaMenu.Key('enter')` retirou o carro e fechou o painel. Linha "Guardar" aparece para o carro perto |
-| Limite | com limite 0, o carro foi para a garagem (`limite de 0 carros na rua ... foi para a garagem`) |
-| Virtualizar / recriar | raio reduzido no teste: o carro foi recolhido (destruído, registro mantido) e recriado no mesmo ponto ao voltar o raio |
-| Readoção | estado apagado + dofile com o carro vivo: readotado, 1 carro com a tag, sem duplicar |
-| Persistência | `dados lidos de ...: 0 na garagem, 1 na rua` ao recarregar; JSON legível |
-| Arquivo corrompido | movido para `.corrupt-20261126-214220`, garagem vazia |
-| `car_stolen` | `MFR.emit('car_stolen', {vehicle})` num táxi recém-criado: virou `v3 stolen "Shubert Six (táxi)"` |
-| Carro dirigido vira seu | com a trava, jogador posto num Bolt sem dono pela interação nativa; depois de ~3 s de jogo `IsOwned = true`. `Store` recusou (longe da garagem). Saída nativa, jogador devolvido à origem a pé, trava apagada |
-| Carcaça | o carro do incidente abaixo: `vehicle_exploded` marcou a carcaça; ao sumir, `perdido: explodiu` e saiu do registro |
-
-**Incidente 21:38**: um carro recriado com motor 0,6, no ponto antigo a 4 m do jogador, pegou fogo
-("collision" no MafiaVehicleDamage) e explodiu. O jogador ficou intacto (15/15). Causas: o VD contou
-a queda 1,0 → 0,6 como batida, e o ponto de spawn ruim. Correções: spawn na estrada e o evento
-`vehicle_state_applied` (o VD agora rebaseia, confirmado pelo coordenador). Testes seguintes foram na
-estrada, a 22 m.
-
-**Estado real (21:46, depois do build, `dofile` de `MafiaFreeRide/Scripts/garage.lua` fora do modo
-de teste)**: loop ativo (varredura feita, `economy/garage.json` lido/gravado), menu F12 com
-"Garagem e carros do jogador = LIGADO" e as 4 opções, `_G.MAFIAGARAGE_DISPATCH.interact()` (o que a
-tecla E chama) abriu o painel `garage` ("Garagem vazia") e `ClosePanel` fechou. Limite com garagem
-cheia (capacidade 0 e limite 0 só no teste, com 2 registros injetados longe): o roubado foi solto
-(`deixou de ser seu`), o comprado foi para a garagem. Configuração e arquivo restaurados (vazios).
-
-**Não verificado ao vivo**: o aperto físico da tecla E (a ponte não manda teclas); a capota (só leitura); o lockup; a troca de mapa; o painel com muitos carros
-(rolagem é do menu); o carro caindo do mundo; recriar com o jogo pausado (fica pendente; o tick não
-roda na pausa).
-
-Limpeza: carros de teste destruídos, ouvintes de teste removidos, globais `GT_*` e de teste apagadas,
-arquivo de teste removido, trava apagada.
-
-## Venda (integração com o MafiaEconomy, 21:50)
-
-`_G.MafiaGarage.Forget(vehicle|id, reason?)` tira o registro da rua e da garagem, cancela a recriação
-pendente desse id, troca as tags do ator (se houver) por `MafiaGarageReleased` (não é readotado),
-grava e emite `vehicle_lost {id, record, reason}` (padrão `"sold"`). Idempotente: a 2ª chamada
-devolve `nil, "não registrado"` sem evento. O módulo também ouve `vehicle_sold {id, record, ...}` do
-MafiaEconomy (o desmanche chama `Forget(v)` antes de destruir e emite o evento depois; um dos dois
-basta).
-
-Verificado ao vivo (estado real, depois do build, carro de teste meu na estrada): `Own` → `v1`;
-`MFR.emit('vehicle_sold', {id='v1', ...})` → `vehicle_lost v1 sold`, rua 0 e garagem 0, ator sem a
-tag, `garage.json` vazio; 2ª chamada recusada; depois de vários ticks e de uma nova varredura de
-readoção, nenhum carro recriado nem readotado. Carro de teste destruído. Não havia carros reais do
-usuário no registro.
-
-## Pedidos atendidos em outros mods (coordenador)
-
-- MafiaTraffic, MafiaPolice e MafiaVehicleDamage não removem carros com `MafiaGarageVehicle`
-  (inclusive órfãos e o limite de carcaças).
-- MafiaVehicleDamage: `Rebaseline(v)` e escuta de `vehicle_state_applied`/`vehicle_repaired`.
-- MafiaMenu: painel genérico `OpenPanel`.
+Todo o módulo novo: o despacho real da secundária pelo módulo; guardar dirigindo (a saída nativa
+do JOGADOR por `DismountCharacterFromVehicle` só foi usada em NPCs); retirar com o visual completo
+do bodyshop num carro recém-criado; a aba GARAGEM; a importação; a arbitragem do G com a oficina
+móvel; o marcador no mapa (pode duplicar o ícone nativo da garagem do Enzo); os pontos das três
+outras garagens.
 
 ## Limitações
 
-- Amassados, partes quebradas, rodas customizadas e variantes não são salvos (ver tabela).
-- Um carro que some do mundo por outro motivo (não explosão) fica no registro na última posição e é
-  recriado quando o jogador chegar perto.
-- `own_on_drive` também pega o carro que o jogador só pegou emprestado. Desligue no menu se não quiser.
-- O ponto de spawn da garagem fica na estrada do tráfego: um carro parado ali faz o tráfego desviar.
-
-## Teste manual (usuário)
-
-1. Free Ride. No log: `[MafiaGarage] carregado`, `registrado no menu F12`. F12 mostra
-   "Garagem e carros do jogador" com limite, vagas, "Carro dirigido vira seu" e missões.
-2. Roube ou dirija um carro por 3 s: log `... agora é do jogador (stolen)`.
-3. Dirija até a praça do início do Free Ride (a estrada logo abaixo também conta), saia do carro, vá
-   para a praça e aperte **E** (a pé, até 12 m do ponto inicial). O painel mostra "Guardar: <carro>".
-   Enter guarda: o carro some e o log diz `guardado`.
-4. E de novo: "Retirar: <carro>" com motor e tanque. Enter: o carro aparece na estrada abaixo da praça,
-   com a mesma cor, placa e sujeira, destravado e com o motor ligando ao entrar.
-5. Deixe um carro seu na rua, ande mais de 250 m e volte: ele continua lá (foi recolhido e recriado).
-   Saia do jogo, volte ao Free Ride e vá até o carro: ele está no mesmo lugar.
-6. Com 6 carros seus na rua (limite 5), o mais antigo vai para a garagem como "(rebocado)".
-7. Arquivo: `...\ue4ss\Mods\MafiaFreeRide\economy\garage.json`.
+- Não persistido: amassados/partes quebradas, rodas por `SetVehicleWheelVisuals`, variante.
+- Um carro `out` desmanchado no Pasquali ou destruído continua no registro como "(perdido)" e pode
+  ser retirado de novo (o `vehicle_sold` do MafiaEconomy não traz o ator nem o id).
+- O ponto de saída do Enzo fica na estrada do tráfego: um carro parado ali faz o tráfego desviar.
+- O bundle `map_markers.lua` não foi regenerado nesta entrega: o fonte do MafiaMapMarkers tem
+  mudanças de outra sessão (marcadores de jobs) em andamento; o próximo build leva as duas.
