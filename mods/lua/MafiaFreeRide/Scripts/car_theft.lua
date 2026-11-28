@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaCarTheft/Scripts/main.lua. Não editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaCarTheft/Scripts/main.lua. NÃ£o editar.
 -- MafiaCarTheft: entrar em qualquer carro e roubar carros com motorista NPC (Free Ride).
 --
 -- Fluxo ao apertar a tecla de interação perto de um carro (AH13Vehicle) com a câmera mirando nele:
@@ -61,6 +61,9 @@ local CONFIG = {
     MAX_STEAL_SPEED_CMS = 350,      -- acima disso (~12 km/h) não rouba
     SKIP_IF_GAME_HANDLES = true,    -- não interfere quando a interação nativa está disponível
     UNLOCK_VEHICLE_FLAGS = true,    -- BlockAllPlayerInteractions(false) antes de entrar
+    -- Carro estacionado (sem motorista) com a entrada travada pelo jogo: o E destranca e o
+    -- jogador aperta E de novo para a entrada nativa.
+    UNLOCK_PARKED_CARS = true,
     -- true: dispara a interação nativa do prompt (mesma entrada do E). false: só libera o carro.
     AUTO_TRIGGER_NATIVE_ENTRY = true,
     -- Depois de tirar o motorista (assalto pelo E): NÃO entrar sozinho. O carro é liberado e o
@@ -1431,6 +1434,29 @@ local function tryStartTheft(player, vehicle, d, aimMode)
     -- quem já está dentro); sem job, sem soltar do tráfego, sem destravar e sem proteger.
     local npc = seatedCharacter(seat)
     if npc == nil then
+        -- Carro estacionado de cenário (LivingWorld) nasce com a entrada travada pelo jogo
+        -- (IsPlayerEnteringBlocked / IsMiscPlayerInteractionsBlocked = true): o E nativo não faz
+        -- nada e antes o mod também não (bug 2026-11-28, "carro de cenário que não consigo
+        -- roubar"). Destranca com o mesmo unlockVehicle verificado ao vivo e o jogador aperta E
+        -- de novo na porta. Mesmas salvaguardas de missão/contexto do roubo com motorista.
+        local entBlocked, miscBlocked = false, false
+        pcall(function() entBlocked = vehicle:IsPlayerEnteringBlocked() == true end)
+        pcall(function() miscBlocked = vehicle:IsMiscPlayerInteractionsBlocked() == true end)
+        if CONFIG.UNLOCK_PARKED_CARS and (entBlocked or miscBlocked) then
+            local unsafe = unsafeContextReason(player)
+            local missionCtx = _G.CARTHEFT_mode ~= "always" and inMissionContext()
+            local ineligible = (not unsafe) and vehicleIneligibleReason(vehicle, missionCtx) or nil
+            if unsafe or ineligible then
+                log("carro estacionado travado, não destranca: " .. tostring(unsafe or ineligible))
+                feedback("protected", "Este carro não pode ser roubado aqui.", 8)
+                return
+            end
+            unlockVehicle(vehicle)
+            log(string.format("carro estacionado destrancado: %s (entrada %s, interações %s)",
+                name(vehicle), tostring(entBlocked), tostring(miscBlocked)))
+            feedback("unlocked", "Carro destrancado. Aperte E para entrar.", 3)
+            return
+        end
         logOnce("empty-car", "carro sem motorista: o jogo cuida da entrada/saída (nenhum job)", 10)
         return
     end

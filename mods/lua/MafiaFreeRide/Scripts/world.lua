@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaWorld/Scripts/main.lua. Não editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaWorld/Scripts/main.lua. NÃ£o editar.
 -- MafiaWorld: tempo e clima dinâmicos no Free Ride.
 --
 -- Como funciona (detalhes, offsets e evidências ao vivo em notes/world-time-weather.md):

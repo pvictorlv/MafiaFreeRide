@@ -5,7 +5,10 @@
 -- POR FORA, com aparência de menu do jogo: abas, amostras de cor, prévia ao vivo no próprio carro,
 -- preço em Dinari e confirmação.
 --
--- Abre com G a pé, olhando/perto de um carro (até RANGE_M). Não move o jogador nem a câmera.
+-- OFICINA FÍSICA (decisão do usuário, 2026-11-27): o carro entra numa vaga cadastrada em
+-- CONFIG.SHOPS, o jogador desce e o prompt "E — OFICINA" abre o painel. Com o painel aberto, uma
+-- câmera cinematográfica orbita o carro (CONFIG.CAMERA) e volta ao jogador ao fechar. O G "em
+-- qualquer lugar" continua como "oficina móvel" (opção do F12), desligado quando há oficinas.
 -- Abas: PINTURA (cores externas + liveries), INTERIOR, MOTOR (potência/torque, estágios),
 --       PLACA (presets seguros + cores da paleta), CAPOTA (só se o modelo tiver capota),
 --       CARROS SALVOS (registro local: aplicar, trazer, salvar, apagar) e RODAS (só aparece
@@ -25,7 +28,8 @@
 --   _G.MafiaUI             StyleText / Confirm / IsConfirmOpen / CloseConfirm
 --
 -- API pública em _G.MafiaBodyshop (ver fim do arquivo). Modo de teste:
---   _G.MAFIABODYSHOP_TEST_MODE = true  (G não abre; use MafiaBodyshop.OpenFor(carro))
+--   _G.MAFIABODYSHOP_TEST_MODE = true  (G/E não abrem; use MafiaBodyshop.OpenFor(carro))
+-- MafiaBodyshop.Shops() alimenta o marcador de cada oficina no mapa (MafiaMapMarkers).
 --
 -- Seguro para recarga por dofile: estado em _G.MAFIABODYSHOP_S, widget antigo desmontado e prévia
 -- pendente restaurada no carregamento; teclas registradas uma vez; loop cancelado/recriado.
@@ -59,6 +63,34 @@ local CONFIG = {
     BLOCK_MOVE = true,             -- SetIgnoreMoveInput enquanto aberto
     CLOSE_WHEN_PAUSED = true,
     ALLOW_IN_MISSIONS = false,     -- opção "missions" do F12; ver missionContextOk
+
+    -- OFICINAS FÍSICAS (dados). Uma entrada por vaga, medidos ao vivo (notes/bodyshop.md):
+    --   { id, name, loc = { X = cm, Y = cm, Z = cm },   -- ponto da vaga (onde o carro para)
+    --     radius = 8.0,         -- área do jogador em metros em volta de loc
+    --     bayRadius = 4.5,      -- o carro conta como "na vaga" até X metros de loc
+    --     spawn = { X=, Y=, Z=, yaw= },  -- opcional: onde "Trazer" carro salvo aparece
+    --     markerTitle, markerDesc,       -- marcador no mapa (MafiaMapMarkers)
+    --     camAngle = 35 }                -- opcional: ângulo inicial da câmera (graus)
+    -- Vazio = modo antigo: G abre em qualquer lugar (enquanto "mobile" estiver ligado).
+    SHOPS = {},
+    PROMPT_KEY = "E",
+    SHOP_RADIUS_M = 8.0,
+    SHOP_BAY_RADIUS_M = 4.5,
+    SHOP_SCAN_SEC = 2,             -- varredura de carros só dentro de uma oficina
+    SHOP_RESCAN_SEC = 10,          -- com um carro já achado na vaga, só reconfere de 10 em 10 s
+    SHOP_PARK_MAX_CMS = 150,       -- carro "parado na vaga" (cm/s); acima disso é passagem
+    MOBILE = false,                -- "oficina móvel" (G em qualquer lugar); F12. Default em
+                                   -- applySettings: ligado enquanto não houver oficinas.
+
+    -- Câmera cinematográfica ao abrir: sai da câmera do jogador, orbita o carro e volta ao fechar.
+    CAMERA = true,
+    CAMERA_MS = 100,               -- passo da órbita
+    CAMERA_BLEND_S = 0.6,
+    CAMERA_RADIUS_M = 4.6,
+    CAMERA_HEIGHT_M = 1.6,
+    CAMERA_LOOK_Z_CM = 80,         -- ponto de mira acima da base do carro
+    CAMERA_FOV = 58,
+    CAMERA_ORBIT_DEG = 0.8,        -- por passo de 100 ms (~8°/s; volta completa em ~45 s)
 
     -- Preços em Dinari (x1). Lidos de [bodyshop] do config.ini via MFR.getSetting (ver
     -- applySettings); estes valores são só o padrão. O menu F12 permite trocar cada um e grava.
@@ -313,6 +345,8 @@ local function applySettings()
     local mult = setting("engine_price_mult", CONFIG.ENGINE_PRICE_MULT)
     if tonumber(mult) and tonumber(mult) > 0 then CONFIG.ENGINE_PRICE_MULT = tonumber(mult) end
     CONFIG.CONFIRM_ABOVE = nonNegative(setting("confirm_above", CONFIG.CONFIRM_ABOVE), CONFIG.CONFIRM_ABOVE)
+    -- Sem oficinas cadastradas o G continua sendo o único jeito de abrir (modo antigo).
+    CONFIG.MOBILE = setting("mobile", #CONFIG.SHOPS == 0) == true
 end
 applySettings()
 
@@ -345,6 +379,10 @@ if type(S) ~= "table" then
         original = nil, pending = {}, engineByCar = {}, status = nil, statusErr = false,
         enabled = true, missions = CONFIG.ALLOW_IN_MISSIONS, blockedPc = nil, testOpen = false,
         saved = {}, savedNextId = 1,
+        -- Oficina física / câmera (2026-11-27). shop = oficina aberta; promptVehicle = carro da
+        -- vaga enquanto o prompt está na tela; cam = câmera orbitando.
+        shop = nil, title = nil, promptShown = false, promptShop = nil, promptVehicle = nil,
+        bayVehicle = nil, bayScanAt = nil, bayScanShop = nil, cam = nil,
     }
     _G.MAFIABODYSHOP_S = S
 end
@@ -1201,6 +1239,410 @@ local function findNearbyVehicle(pawn)
 end
 
 ---------------------------------------------------------------------------
+-- Oficinas físicas (CONFIG.SHOPS) e câmera cinematográfica.
+--
+-- Fluxo: o carro para na vaga (loc), o jogador desce e fica na área (radius). A cada passo do
+-- vigia o módulo procura um carro elegível na vaga (varredura espaçada de 2 s, só dentro da
+-- oficina) e mostra "E — OFICINA" pela MafiaUI. O E é dividido com a entrada nativa do jogo:
+-- quando o jogo oferece "entrar no carro" (Interactable_Enter em alcance/available), o prompt da
+-- oficina NÃO aparece — o E continua sendo entrar. Assim não há bloqueio nenhum no carro e o
+-- jogador nunca fica preso: basta andar até a porta para entrar, ou ficar ao lado para a oficina.
+---------------------------------------------------------------------------
+local function shopRadiusM(shop)
+    return tonumber(shop.radius) or CONFIG.SHOP_RADIUS_M
+end
+
+local function shopBayRadiusM(shop)
+    return tonumber(shop.bayRadius) or CONFIG.SHOP_BAY_RADIUS_M
+end
+
+local function shopAtPlayer(pawn)
+    local p = nil
+    pcall(function() p = pawn:K2_GetActorLocation() end)
+    if not p then return nil end
+    for _, s in ipairs(CONFIG.SHOPS) do
+        if type(s) == "table" and type(s.loc) == "table" and type(s.loc.X) == "number" then
+            local d = distance2D(p, s.loc)
+            if d <= shopRadiusM(s)
+                and math.abs(p.Z - (s.loc.Z or p.Z)) <= 400 then -- 4 m de diferença vertical
+                return s, p, d
+            end
+        end
+    end
+    return nil, p
+end
+
+-- Oficina dona da vaga onde o carro está (usado pelo G móvel para herdar título/câmera/spawn).
+local function shopForVehicle(v)
+    local loc = nil
+    pcall(function() loc = v:K2_GetActorLocation() end)
+    if not loc then return nil end
+    for _, s in ipairs(CONFIG.SHOPS) do
+        if type(s) == "table" and type(s.loc) == "table" and type(s.loc.X) == "number"
+            and distance2D(loc, s.loc) <= shopBayRadiusM(s) then
+            return s
+        end
+    end
+    return nil
+end
+
+-- Velocidade como escalar (GetVelocitySize/GetForwardVelocity): sem leitura de struct por ator
+-- no ciclo de 2 s. Se os dois campos faltarem, conta como parado (o raio da vaga é curto).
+local function vehicleSpeedCms(v)
+    local size = nil
+    pcall(function() size = v:GetVelocitySize() end)
+    if type(size) == "number" then return math.abs(size) end
+    local f = nil
+    pcall(function() f = v:GetForwardVelocity() end)
+    if type(f) == "number" then return math.abs(f) end
+    return 0
+end
+
+-- Carro parado na vaga: mais próximo de loc dentro de bayRadius (elegível). Uma varredura
+-- GetAllActorsOfClass por passo de SHOP_SCAN_SEC, nunca por frame.
+local function vehicleInBay(shop)
+    if not (shop and shop.loc) then return nil end
+    local best, bestD = nil, shopBayRadiusM(shop)
+    for _, v in ipairs(getAllVehicles()) do
+        if valid(v) then
+            local loc = nil
+            pcall(function() loc = v:K2_GetActorLocation() end)
+            if loc and math.abs(loc.Z - (shop.loc.Z or loc.Z)) <= CONFIG.MAX_DZ_M * 100 then
+                local d = distance2D(loc, shop.loc)
+                if d <= bestD and vehicleSpeedCms(v) <= CONFIG.SHOP_PARK_MAX_CMS and eligible(v) then
+                    best, bestD = v, d
+                end
+            end
+        end
+    end
+    return best, bestD
+end
+
+local function hidePromptText()
+    if not S.promptShown then return end
+    S.promptShown = false
+    local ui = mafiaUI()
+    if ui and type(ui.Prompt) == "function" then pcall(ui.Prompt, "") end
+end
+
+local function clearPrompt(reason)
+    hidePromptText()
+    S.promptShop = nil
+    S.promptVehicle = nil
+end
+
+-- A entrada nativa (E do jogo) está disponível agora? Mesmos campos que o MafiaCarTheft usa
+-- (Interactable_Enter.InteractableState + PrimaryInteraction.CurrentInteractState; leituras
+-- protegidas: campo ausente conta como "não disponível"). Quando o jogo oferece a entrada, o
+-- prompt da oficina não aparece: o E da porta continua sendo entrar no carro.
+local INTERACTABLE_IN_RANGE = 3
+local INTERACTABLE_BEST = 4
+local INTERACTION_AVAILABLE = 2
+
+local function nativeEntryAvailable(v)
+    if not valid(v) then return false end
+    local blocked = false
+    pcall(function() blocked = v:IsPlayerEnteringBlocked() == true end)
+    if blocked then return false end
+    local comp = nil
+    pcall(function() comp = v.Interactable_Enter end)
+    if not valid(comp) then return false end
+    local state = nil
+    pcall(function() state = comp.InteractableState end)
+    if state ~= INTERACTABLE_IN_RANGE and state ~= INTERACTABLE_BEST then return false end
+    local interaction = nil
+    pcall(function() interaction = comp.PrimaryInteraction end)
+    if not valid(interaction) then return false end
+    local cur = nil
+    pcall(function() cur = interaction.CurrentInteractState end)
+    return cur == INTERACTION_AVAILABLE
+end
+
+local function showPrompt(shop, v)
+    local ui = mafiaUI()
+    if not (ui and type(ui.Prompt) == "function") then
+        if not S.promptNoUi then S.promptNoUi = true; log("oficina: MafiaUI ausente; prompt indisponível") end
+        return false
+    end
+    S.promptShop = shop
+    S.promptVehicle = { obj = v, addr = addrOf(v), name = nameOf(v) }
+    local nowS = os.time()
+    if not S.promptShown then
+        local okP, shown = pcall(ui.Prompt, "Oficina", CONFIG.PROMPT_KEY)
+        if not (okP and shown) then
+            if not S.promptNoUi then
+                S.promptNoUi = true
+                log("oficina: MafiaUI.Prompt falhou; prompt indisponível")
+            end
+            return false
+        end
+        S.promptShown, S.promptAt = true, nowS
+        log("oficina: prompt E na vaga (" .. tostring(shop.name or shop.id) .. ")")
+    elseif not S.promptAt or nowS - S.promptAt >= 2 then
+        -- O MafiaUI reconstrói o widget na troca de mundo; reemite de 2 em 2 s enquanto mostrado.
+        S.promptAt = nowS
+        local okP, shown = pcall(ui.Prompt, "Oficina", CONFIG.PROMPT_KEY)
+        if not (okP and shown) then S.promptShown = false end
+    end
+    return true
+end
+
+-- Chamado pelo vigia (500 ms). Não roda com o painel aberto.
+local function shopWatch()
+    if #CONFIG.SHOPS == 0 then
+        if S.promptShown then clearPrompt("sem oficinas") end
+        return
+    end
+    if S.open then return end
+    if rawget(_G, "MAFIABODYSHOP_TEST_MODE") then return end
+    if not S.enabled then return clearPrompt("desligado") end
+    if gamePaused() then return clearPrompt("pausado") end
+    local menu = rawget(_G, "MafiaMenu")
+    if type(menu) == "table" and type(menu.IsOpen) == "function" then
+        local ok, open = pcall(menu.IsOpen)
+        if ok and open then return clearPrompt("menu aberto") end
+    end
+    local pawn = getPlayer()
+    if not pawn then return clearPrompt("sem jogador") end
+    local attached = nil
+    pcall(function() attached = pawn:GetAttachParentActor() end)
+    if valid(attached) then return clearPrompt("dentro de veículo") end
+
+    -- A mesma porta de missão/job do openFor, checada a cada 2 s (não oferece o que vai recusar).
+    local now = os.time()
+    if not S.missionOkAt or now - S.missionOkAt >= CONFIG.SHOP_SCAN_SEC then
+        S.missionOkAt = now
+        S.missionOk = missionContextOk(pawn)
+    end
+    if S.missionOk == false then return clearPrompt("fora do Free Ride/job") end
+
+    local shop, ppos = shopAtPlayer(pawn)
+    if not shop then return clearPrompt("saiu") end
+
+    -- Varredura espaçada: 2 s enquanto não há carro; 10 s quando um já está na vaga (o carro
+    -- guardado é revalidado a cada passo e largado se sair do raio da vaga).
+    local haveBay = type(S.bayVehicle) == "table" and valid(S.bayVehicle.obj)
+    local due = S.bayScanShop ~= shop.id or not S.bayScanAt
+        or now - S.bayScanAt >= (haveBay and CONFIG.SHOP_RESCAN_SEC or CONFIG.SHOP_SCAN_SEC)
+    if due then
+        S.bayScanShop, S.bayScanAt = shop.id, now
+        local v = vehicleInBay(shop)
+        S.bayVehicle = valid(v) and { obj = v, addr = addrOf(v), name = nameOf(v) } or nil
+    end
+    local b = S.bayVehicle
+    if not (type(b) == "table" and valid(b.obj) and addrOf(b.obj) == b.addr
+            and nameOf(b.obj) == b.name) then
+        return clearPrompt("sem carro na vaga")
+    end
+    local vloc = nil
+    pcall(function() vloc = b.obj:K2_GetActorLocation() end)
+    if not vloc or distance2D(vloc, shop.loc) > shopBayRadiusM(shop) + 0.5 then
+        S.bayVehicle, S.bayScanAt = nil, nil
+        return clearPrompt("carro saiu da vaga")
+    end
+    if distance2D(ppos, vloc) > CONFIG.RANGE_M then
+        return clearPrompt("longe do carro")
+    end
+    -- O E da porta é a entrada nativa; a oficina só aparece quando o jogo não está oferecendo entrar.
+    if nativeEntryAvailable(b.obj) then return clearPrompt("entrada nativa") end
+    showPrompt(shop, b.obj)
+end
+
+---------------------------------------------------------------------------
+-- Câmera cinematográfica: camera actor nativo (/Script/Engine.CameraActor), órbita lenta em
+-- volta do carro, com volta para o pawn ao fechar. Qualquer falha cai na câmera normal.
+---------------------------------------------------------------------------
+local function cameraClass()
+    return class("/Script/Engine.CameraActor")
+end
+
+-- Lua 5.4 não tem math.atan2 (o atan de 2 args já é atan2); LuaJIT tem math.atan2.
+local function atan2(y, x)
+    if math.atan2 then return math.atan2(y, x) end
+    return math.atan(y, x)
+end
+
+local function lookRotation(from, to)
+    local dx, dy, dz = to.X - from.X, to.Y - from.Y, to.Z - from.Z
+    local flat = math.sqrt(dx * dx + dy * dy)
+    return { Pitch = math.deg(atan2(dz, flat)), Yaw = math.deg(atan2(dy, dx)), Roll = 0 }
+end
+
+local function cameraStop(reason)
+    if rawget(_G, "MAFIABODYSHOP_camLoop") then
+        pcall(CancelDelayedAction, _G.MAFIABODYSHOP_camLoop)
+        _G.MAFIABODYSHOP_camLoop = nil
+    end
+    _G.MAFIABODYSHOP_camGen = {}
+    local c = S.cam
+    S.cam = nil
+    if type(c) ~= "table" then return end
+    local pc = getPC()
+    local cam, camAddr = c.obj, c.addr
+
+    -- Devolve o jogador se o view target ainda for a nossa câmera (ou um alvo inválido).
+    local function restorePlayer(blend)
+        if not valid(pc) then return end
+        local back = getPlayer()
+        if not valid(back) then pcall(function() back = pc.Pawn end) end
+        if valid(back) then
+            pcall(function()
+                pc:SetViewTargetWithBlend(back, blend or CONFIG.CAMERA_BLEND_S, 4, 0.5, false)
+            end)
+        end
+    end
+    local function currentlyCam()
+        if not valid(pc) then return false end
+        local t = nil
+        pcall(function() t = pc:GetViewTarget() end)
+        return valid(t) and addrOf(t) == camAddr
+    end
+    local function viewBroken()
+        if not valid(pc) then return false end
+        local t = nil
+        pcall(function() t = pc:GetViewTarget() end)
+        return t == nil or not valid(t)
+    end
+
+    if currentlyCam() or viewBroken() then restorePlayer() end
+    if not valid(cam) then return end
+
+    -- Destruir só depois que o blend sair da câmera: o camera manager ainda pode estar usando
+    -- o ator pendurado. Se o blend não terminar (pausa/morte), insiste por ~3 s e depois força.
+    local tries = 0
+    local function tryDestroy()
+        tries = tries + 1
+        if not valid(cam) then return end
+        if currentlyCam() or viewBroken() then
+            if tries <= 15 then
+                restorePlayer(0.2)
+                ExecuteWithDelay(200, function() ExecuteInGameThread(tryDestroy) end)
+                return
+            end
+            restorePlayer(0.0)
+        end
+        if valid(cam) then pcall(function() cam:K2_DestroyActor() end) end
+    end
+    ExecuteWithDelay(math.floor((CONFIG.CAMERA_BLEND_S + 0.4) * 1000), function()
+        ExecuteInGameThread(tryDestroy)
+    end)
+    log("câmera: voltou ao jogador (" .. tostring(reason or "fechou") .. ")")
+end
+
+local function cameraStart(v, shop)
+    if not CONFIG.CAMERA then return end
+    local world, pc = getWorld(), getPC()
+    if not (world and pc) then return end
+    local car = nil
+    pcall(function() car = v:K2_GetActorLocation() end)
+    if not car then return end
+    local cls = cameraClass()
+    if not valid(cls) then return end
+    cameraStop("reabriu")
+
+    local center = { X = car.X, Y = car.Y, Z = car.Z + CONFIG.CAMERA_LOOK_Z_CM }
+    local angle = tonumber(shop and shop.camAngle)
+    if not angle then
+        angle = 35
+        local pawn = getPlayer()
+        if valid(pawn) then
+            local ppos = nil
+            pcall(function() ppos = pawn:K2_GetActorLocation() end)
+            if ppos then angle = math.deg(atan2(ppos.Y - center.Y, ppos.X - center.X)) + 20 end
+        end
+    end
+
+    local function orbitPoint(a)
+        local rad = math.rad(a)
+        local r = CONFIG.CAMERA_RADIUS_M * 100
+        return { X = center.X + math.cos(rad) * r, Y = center.Y + math.sin(rad) * r,
+                 Z = center.Z + CONFIG.CAMERA_HEIGHT_M * 100 }
+    end
+    local function place(cam, a)
+        local loc = orbitPoint(a)
+        pcall(function() cam:K2_SetActorLocation(loc, false, {}, true) end)
+        pcall(function() cam:K2_SetActorRotation(lookRotation(loc, center), true) end)
+    end
+
+    local loc0 = orbitPoint(angle)
+    local ok, cam = pcall(function() return world:SpawnActor(cls, loc0, lookRotation(loc0, center)) end)
+    if not (ok and valid(cam)) then log("câmera: spawn falhou; seguindo sem câmera"); return end
+    pcall(function() cam.CameraComponent:SetFieldOfView(CONFIG.CAMERA_FOV) end)
+    local okBlend = pcall(function()
+        pc:SetViewTargetWithBlend(cam, CONFIG.CAMERA_BLEND_S, 4, 0.5, false)
+    end)
+    if not okBlend then
+        log("câmera: SetViewTargetWithBlend recusou; seguindo sem câmera")
+        pcall(function() cam:K2_DestroyActor() end)
+        return
+    end
+    S.cam = { obj = cam, addr = addrOf(cam), center = center, angle = angle,
+              car = v, carAddr = addrOf(v), pc = pc, pcAddr = addrOf(pc) }
+    log("câmera: orbitando o carro")
+
+    local gen = {}
+    _G.MAFIABODYSHOP_camGen = gen
+    local ticks = 0
+    local handle
+    handle = LoopInGameThreadWithDelay(CONFIG.CAMERA_MS, function()
+        if _G.MAFIABODYSHOP_camGen ~= gen then
+            if handle then pcall(CancelDelayedAction, handle) end
+            return true
+        end
+        local c = S.cam
+        if not (S.open and type(c) == "table" and valid(c.obj)) then
+            if handle then pcall(CancelDelayedAction, handle) end
+            _G.MAFIABODYSHOP_camLoop = nil
+            return true
+        end
+        -- O carro assenta/rola alguns cm ao estacionar; recentra a cada ~2 s (uma leitura só).
+        ticks = ticks + 1
+        if ticks % 20 == 0 and valid(c.car) and addrOf(c.car) == c.carAddr then
+            local l = nil
+            pcall(function() l = c.car:K2_GetActorLocation() end)
+            if l then
+                center.X, center.Y, center.Z = l.X, l.Y, l.Z + CONFIG.CAMERA_LOOK_Z_CM
+            end
+        end
+        c.angle = (c.angle + CONFIG.CAMERA_ORBIT_DEG) % 360
+        place(c.obj, c.angle)
+        -- O jogo pode trocar o view target (modos de câmera nativos); reafirma se acontecer.
+        -- Se ele recusar por ~3 s seguidos, desiste e volta à câmera do jogador.
+        -- O PlayerController é guardado no início (getPC() é FindAllOf; nada de busca em loop);
+        -- só é readquirido, no máximo 1x/s, se o guardado morrer.
+        local pc2 = c.pc
+        if not (valid(pc2) and addrOf(pc2) == c.pcAddr) then
+            if not c.pcAt or os.time() - c.pcAt >= 1 then
+                c.pcAt = os.time()
+                pc2 = getPC()
+                c.pc, c.pcAddr = pc2, (valid(pc2) and addrOf(pc2)) or nil
+            else
+                pc2 = nil
+            end
+        end
+        if valid(pc2) then
+            local cur = nil
+            pcall(function() cur = pc2:GetViewTarget() end)
+            if valid(cur) and addrOf(cur) == c.addr then
+                c.miss = 0
+            else
+                c.miss = (c.miss or 0) + 1
+                if c.miss <= 30 then
+                    pcall(function() pc2:SetViewTargetWithBlend(c.obj, 0.2, 2, 0.5, false) end)
+                elseif not c.missLogged then
+                    c.missLogged = true
+                    log("câmera: o jogo não aceitou o view target; voltando à câmera normal")
+                    cameraStop("view target recusado")
+                    return true
+                end
+            end
+        end
+        return false
+    end)
+    _G.MAFIABODYSHOP_camLoop = handle
+end
+
+---------------------------------------------------------------------------
 -- TestWheels: diagnóstico dos dois caminhos de roda. NÃO altera nada de forma permanente:
 -- restaura os meshes originais no fim. Só marca S.wheelsProven quando um caminho realmente
 -- mudou o StaticMesh de algum componente (prova objetiva; a confirmação visual é humana).
@@ -1544,6 +1986,11 @@ local function destroyActor(a)
 end
 
 local function spawnPoint()
+    -- Numa oficina, "Trazer" nasce no ponto de spawn da própria vaga (não dentro da parede).
+    local shop = S.shop
+    if type(shop) == "table" and type(shop.spawn) == "table" and shop.spawn.X then
+        return { X = shop.spawn.X, Y = shop.spawn.Y, Z = shop.spawn.Z + 60 }
+    end
     local p = getPlayer()
     if not p then return nil end
     local loc, fwd = nil, nil
@@ -1557,12 +2004,18 @@ local function spawnPoint()
     return { X = loc.X + fx * d, Y = loc.Y + fy * d, Z = loc.Z + 60 }
 end
 
+local function spawnRot()
+    local shop = S.shop
+    local yaw = type(shop) == "table" and type(shop.spawn) == "table" and tonumber(shop.spawn.yaw)
+    return { Pitch = 0, Yaw = yaw or 0, Roll = 0 }
+end
+
 local function spawnDirect(rec, loc)
     local world = getWorld()
     if not world then return nil, "sem mundo" end
     local cls = gameAsset(rec.modelClass)
     if not valid(cls) then return nil, "classe do carro não carregou" end
-    local ok, v = pcall(function() return world:SpawnActor(cls, loc, { Pitch = 0, Yaw = 0, Roll = 0 }) end)
+    local ok, v = pcall(function() return world:SpawnActor(cls, loc, spawnRot()) end)
     if not ok or not valid(v) then return nil, "SpawnActor falhou" end
     return v
 end
@@ -1598,7 +2051,7 @@ local function spawnSavedCar(idOrRec)
     local spPath = (rec.spawner ~= "" and rec.spawner) or spawnerPathForModel(rec.model)
     local spCls = spPath and gameAsset(spPath) or nil
     if valid(spCls) then
-        local ok, sp = pcall(function() return world:SpawnActor(spCls, loc, { Pitch = 0, Yaw = 0, Roll = 0 }) end)
+        local ok, sp = pcall(function() return world:SpawnActor(spCls, loc, spawnRot()) end)
         if ok and valid(sp) then
             local comp = nil
             pcall(function() comp = sp.ActorSpawner end)
@@ -2423,7 +2876,7 @@ render = function()
     sel, top = clampWindow(#rows, sel, S.sel.top or 1, visible)
     S.sel[S.tab], S.sel.top = sel, top
 
-    setText(ui.cache, "title", ui.title, CONFIG.TITLE)
+    setText(ui.cache, "title", ui.title, S.title or CONFIG.TITLE)
     local bal = money()
     setText(ui.cache, "balance", ui.balance, bal and ("SALDO  " .. fmtMoney(bal) .. " D") or "")
     setColor(ui.cache, "balanceColor", ui.balanceBox, "SetContentColorAndOpacity", CONFIG.GOLD)
@@ -2498,13 +2951,16 @@ local function blockMove(on)
     if on then
         if S.blockedPc then return end
         if not pc then return end
-        local ok = pcall(function() pc:SetIgnoreMoveInput(true) end)
+        -- Move e olhar: com a câmera cinematográfica, o mouse giraria o pawn e a volta ficaria torta.
+        local ok = pcall(function() pc:SetIgnoreMoveInput(true); pc:SetIgnoreLookInput(true) end)
         if ok then S.blockedPc = addrOf(pc) end
     else
         local addr = S.blockedPc
         S.blockedPc = nil
         if not addr or not pc then return end
-        if addrOf(pc) == addr then pcall(function() pc:SetIgnoreMoveInput(false) end) end
+        if addrOf(pc) == addr then
+            pcall(function() pc:SetIgnoreMoveInput(false); pc:SetIgnoreLookInput(false) end)
+        end
     end
 end
 
@@ -2520,7 +2976,7 @@ local function cancelUiConfirm(reason)
     end
 end
 
-local function openFor(v, isTest)
+local function openFor(v, isTest, shop)
     if S.open then close("recarregar") end
     if not valid(v) then log("carro inválido"); return false end
     local ok, why = eligible(v)
@@ -2538,6 +2994,9 @@ local function openFor(v, isTest)
     local roof = roofSupported(v) and readRoof(v) or nil
     S.open = true
     S.testOpen = isTest == true
+    S.shop = shop or nil
+    S.title = shop and string.upper(tostring(shop.title or shop.name or "Oficina")) or CONFIG.TITLE
+    hidePromptText() -- o texto some com o painel aberto; o carro não fica bloqueado
     S.car = {
         obj = v, addr = addrOf(v), name = nameOf(v), label = vehicleId(v),
         modelClass = classPathOf(v), modelKey = modelKeyOf(v), savedId = nil,
@@ -2565,11 +3024,15 @@ local function openFor(v, isTest)
         log("UI indisponível: " .. tostring(errB))
         destroyUi()
         S.open = false
+        S.shop, S.title = nil, nil
         return false, "UI indisponível"
     end
     show(true)
     blockMove(true)
-    log("aberto: " .. S.car.label .. " (" .. tostring(#currentRows()) .. " opções na aba " .. S.tabs[S.tab].name .. ")")
+    -- Normal (E/G): câmera. Teste por API: só com oficina explícita (deixa a sonda livre).
+    if shop or not isTest then cameraStart(v, shop) end
+    log("aberto: " .. S.car.label .. (shop and (" na " .. tostring(shop.name or shop.id)) or "")
+        .. " (" .. tostring(#currentRows()) .. " opções na aba " .. S.tabs[S.tab].name .. ")")
     return true
 end
 
@@ -2593,6 +3056,13 @@ close = function(reason)
     S.inlineConfirm = nil
     S.open = false
     S.testOpen = false
+    -- Câmera + vaga: volta a câmera do jogador e limpa o contexto da oficina. O carro não tem
+    -- bloqueio nenhum (a arbitragem do E é pelo estado da entrada nativa do jogo).
+    S.shop, S.title = nil, nil
+    S.bayVehicle, S.bayScanAt = nil, nil
+    pcall(cameraStop, reason) -- nunca deixa destroyUi/blockMove(false) sem rodar
+    hidePromptText()
+    S.promptShop, S.promptVehicle = nil, nil
     destroyUi()
     blockMove(false)
     log("fechado (" .. tostring(reason or "sem motivo") .. ")")
@@ -2612,7 +3082,8 @@ local function openNearby()
     local v, d = findNearbyVehicle(pawn)
     if not v then log("nenhum carro a até " .. CONFIG.RANGE_M .. " m"); return false end
     if d and d > CONFIG.RANGE_M then return false end
-    return openFor(v, false)
+    -- Perto de uma vaga, herda o contexto daquela oficina (título, câmera, ponto de spawn).
+    return openFor(v, false, shopForVehicle(v))
 end
 
 ---------------------------------------------------------------------------
@@ -2713,7 +3184,44 @@ local function onKey(name)
     if name == "g" then
         if S.open then return close("G") end
         if rawget(_G, "MAFIABODYSHOP_TEST_MODE") then return end
+        -- Com oficinas cadastradas, o G só abre se a "oficina móvel" estiver ligada no F12.
+        if #CONFIG.SHOPS > 0 and not CONFIG.MOBILE then
+            log("G desligado: use a vaga da oficina (E). Ligue \"Oficina móvel\" no F12.")
+            return false
+        end
         return openNearby()
+    end
+    if name == "e" then
+        if S.open then return end
+        if rawget(_G, "MAFIABODYSHOP_TEST_MODE") then return end
+        local p, shop = S.promptVehicle, S.promptShop
+        if not (S.promptShown and type(p) == "table" and shop) then return end
+        local v = p.obj
+        if not (valid(v) and addrOf(v) == p.addr and nameOf(v) == p.name) then
+            return clearPrompt("carro sumiu")
+        end
+        -- Reavalia no instante da tecla (o prompt foi montado há até 500 ms): se o jogo passou a
+        -- oferecer a entrada nativa, o E é da porta; o painel não pode abrir junto com a entrada.
+        local pawn = getPlayer()
+        local ppos, vloc = nil, nil
+        if pawn then pcall(function() ppos = pawn:K2_GetActorLocation() end) end
+        pcall(function() vloc = v:K2_GetActorLocation() end)
+        if nativeEntryAvailable(v) then
+            return clearPrompt("entrada nativa")
+        end
+        if not (ppos and vloc and distance2D(ppos, vloc) <= CONFIG.RANGE_M) then
+            return clearPrompt("longe do carro")
+        end
+        if distance2D(vloc, shop.loc) > shopBayRadiusM(shop) + 0.5 then
+            return clearPrompt("carro saiu da vaga")
+        end
+        local okElig, why = eligible(v)
+        if not okElig then
+            clearPrompt("carro não elegível")
+            log("oficina: E recusado (" .. tostring(why) .. ")")
+            return false
+        end
+        return openFor(v, false, shop)
     end
     if not S.open then return end
     if S.confirming then return end
@@ -2887,6 +3395,20 @@ local function registerMenu()
         end,
     }
 
+    options[#options + 1] = {
+        id = "mobile", name = "Oficina móvel (G em qualquer lugar)", kind = "bool",
+        get = function() return CONFIG.MOBILE == true end,
+        set = function(v) CONFIG.MOBILE = v == true end,
+    }
+    options[#options + 1] = {
+        id = "camera", name = "Câmera cinematográfica ao abrir", kind = "bool",
+        get = function() return CONFIG.CAMERA == true end,
+        set = function(v)
+            CONFIG.CAMERA = v == true
+            if not CONFIG.CAMERA then cameraStop("desligada no menu") end
+        end,
+    }
+
     pcall(bus.registerModule, {
         id = "bodyshop",
         name = "Oficina de carroceria (bodyshop)",
@@ -2910,6 +3432,8 @@ local function cleanupPrevious()
         if ok and open then pcall(ui.CloseConfirm, "recarga do bodyshop") end
     end
     if S.open then close("recarga") end
+    cameraStop("recarga")
+    clearPrompt("recarga")
     S.ui = {}
     S.tabs = nil
     S.pending = {}
@@ -2937,6 +3461,18 @@ if not rawget(_G, "MAFIABODYSHOP_keysRegistered") then
     for name, key in pairs(CONFIG.KEYS) do bind(key, name) end
 end
 
+-- E da oficina: registro com flag própria. Uma sessão que já carregou a versão sem E tem
+-- _G.MAFIABODYSHOP_keysRegistered=true e não registraria a tecla nova no dofile.
+if not rawget(_G, "MAFIABODYSHOP_eRegistered") then
+    _G.MAFIABODYSHOP_eRegistered = true
+    RegisterKeyBind(Key.E, function()
+        ExecuteInGameThread(function()
+            local d = rawget(_G, "MAFIABODYSHOP_DISPATCH")
+            if type(d) == "table" and type(d.key) == "function" then d.key("e") end
+        end)
+    end)
+end
+
 if rawget(_G, "MAFIABODYSHOP_spawnLoop") then pcall(CancelDelayedAction, _G.MAFIABODYSHOP_spawnLoop) end
 _G.MAFIABODYSHOP_spawnGen = {}
 
@@ -2951,6 +3487,7 @@ do
             return true
         end
         try("vigia", watch)
+        try("oficina", shopWatch)
         return false
     end)
     _G.MAFIABODYSHOP_loop = handle
@@ -2967,7 +3504,7 @@ _G.MafiaBodyshop = {
     Config = CONFIG,
     State = S,
     IsOpen = function() return S.open == true and S.confirming ~= true end,
-    OpenFor = function(v) return openFor(v, true) end,
+    OpenFor = function(v, shop) return openFor(v, true, shop) end,
     OpenNearby = function() return openNearby() end,
     Close = function(reason) return close(reason or "API") end,
     Key = function(name) return try("Key", onKey, name) end,
@@ -3002,11 +3539,30 @@ _G.MafiaBodyshop = {
     DeleteSaved = function(id) return deleteRecord(id) end,
     SavedPath = function() return savePath() end,
 
+    -- Oficinas cadastradas, no formato que o MafiaMapMarkers consome (id/name/desc/loc/rot).
+    Shops = function()
+        -- Módulo desligado no F12: não anuncia oficina que o prompt não vai atender.
+        if S.enabled == false then return {} end
+        local out = {}
+        for _, s in ipairs(CONFIG.SHOPS) do
+            if type(s) == "table" and type(s.loc) == "table" and s.loc.X then
+                out[#out + 1] = {
+                    id = "bodyshop_" .. tostring(s.id or "oficina"),
+                    name = s.markerTitle or s.name or "Oficina",
+                    desc = s.markerDesc or "Oficina de carroceria. Personalize o carro.",
+                    loc = { X = s.loc.X, Y = s.loc.Y, Z = s.loc.Z },
+                    rot = { Pitch = 0, Yaw = tonumber(s.markerYaw) or 0, Roll = 0 },
+                }
+            end
+        end
+        return out
+    end,
+
     -- Stub honesto: a garagem nativa não tem API de guardar carro (pesquisa 2026-11-27).
     StoreInNativeGarage = function(v) return StoreInNativeGarage(v) end,
 }
 
 try("ensureMafiaUI", ensureMafiaUI)
 
-log("carregado. G a pé perto de um carro. API em _G.MafiaBodyshop.")
+log("carregado. E na vaga da oficina; G = oficina móvel (F12). API em _G.MafiaBodyshop.")
 

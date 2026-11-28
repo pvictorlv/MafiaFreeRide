@@ -1,8 +1,10 @@
 -- MafiaPolice: nível de procurado (0..3) e perseguição pelos Carabinieri.
 --
 -- Como funciona (evidências, offsets e o que é suposição em notes/police.md):
---   * Crimes chegam pelo barramento _G.MFR (civilian_killed, shots_fired, car_stolen,
---     civilian_threatened) e por mortes dos próprios policiais do mod (cop_killed).
+--   * Crimes chegam pelo barramento _G.MFR (civilian_killed, shots_fired, car_stolen) e por
+--     mortes dos próprios policiais do mod (cop_killed). `civilian_threatened` (arma apontada)
+--     deixou de contar como crime: o evento continua existindo para medo/voz, mas não sobe o
+--     procurado.
 --     Cada crime soma "calor" (heat) só se tiver testemunha: civil vivo no raio do crime
 --     ou policial do mod vendo o jogador (este pesa o dobro). Sem testemunha, não conta.
 --   * Nível = maior degrau de CONFIG.LevelThresholds que o calor alcança (0..3).
@@ -118,7 +120,8 @@ local CONFIG = {
         -- tiroteio sem testemunhas somava +0 e o nível não subia (ver log de 11:23-11:25).
         shots_fired         = { heat = 12, unwitnessed = 0.5, radius = 3500, cooldown = 3 },
         car_stolen          = { heat = 20, unwitnessed = 0,   radius = 3000, cooldown = 2 },
-        civilian_threatened = { heat = 8,  unwitnessed = 0,   radius = 2500, cooldown = 6 },
+        -- civilian_threatened NÃO é mais crime (decisão do usuário, 2026-11-27): apontar a arma
+        -- não chama a polícia. O evento continua no barramento para medo/voz do MCC.
         cop_killed          = { heat = 50, unwitnessed = 0.5, radius = 4000, cooldown = 0 },
         -- MafiaVehicleDamage: só com byPlayer == true (ver reportCrime). Cooldown curto: uma cadeia
         -- de explosões conta como um crime só.
@@ -555,6 +558,8 @@ end
 
 local function alive(a)
     if not valid(a) then return false end
+    local okU, unreach = pcall(function() return a:HasAnyInternalFlags(0x10000000) end)   -- Unreachable
+    if not okU or unreach then return false end
     local ok, dying = pcall(function() return a.bActorIsBeingDestroyed end)
     return ok and dying ~= true
 end

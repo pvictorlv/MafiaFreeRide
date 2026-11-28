@@ -1068,3 +1068,26 @@ Pedido: "os carros devem ligar os farois a noite também."
   `headlightsOn=true`; o sétimo não estava em fase `driving` e recebe o farol quando começa a
   andar. A restauração para `Automatic` em `releaseCar` evita farol preso ao entregar o carro.
 - Bundle `MafiaFreeRide/Scripts/traffic.lua` rebuildado (não editado à mão) e parse OK.
+
+## 17. Hardening do loop de obstáculos/ré (2026-11-27, crash 18:30)
+
+O crash `luaH_getshortstr` -> `convert_struct_to_lua_table` (dump
+`production/qa/evidence/crash-2026-11-27-1830/`) pode ter vindo da leitura de posição/velocidade
+(FVector) por UFunction no game thread; este módulo era o segundo suspeito.
+
+- `alive(a)`: agora exige `IsValid`, ausência de `HasAnyInternalFlags(0x10000000)` (Unreachable) e
+  `bActorIsBeingDestroyed ~= true` (pcall). `RF_INTERNAL_UNREACHABLE` é declarado uma vez, antes de
+  `alive`, e reaproveitado por `condemned()`.
+- `obstacleList`: primeiro passo dentro do pcall é `if not alive(a) then return nil end`;
+  posição/velocidade/forward só são lidas depois. Cada leitura de struct é precedida do tripwire
+  `obstacleList chars|veh`.
+- `updateReverse`: se `isLive(car.vehicle, "veh", car.vehicleName)` falhar, nenhuma chamada é feita
+  no veículo: usa `car.lastLoc`, abandona a ré com log e devolve `true` (a reação normal também não
+  toca no ator; `verifyCar`/`*Lost` resolvem a perda no tick seguinte).
+- `endReverse`: idem; a posição final vem de `car.lastLoc` quando o veículo não está no conjunto
+  vivo; setters de freio/marcha só rodam com o veículo vivo. **O fim da ré agora é sempre logado**
+  (`fim`, rota inválida, abortada...), uma vez por ré (`car.reverseEndLogged`, limpo em
+  `beginReverse`).
+- `beginReverse`/`updateReverse`/`endReverse` têm tripwire (`CONFIG.Debug`, padrão `false`) com
+  módulo + nome/endereço do carro imediatamente antes do `K2_GetActorLocation`.
+- Parse OK; bundle `traffic.lua` rebuildado. Nada testado ao vivo nesta rodada.

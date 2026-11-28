@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaVoice/Scripts/main.lua. Não editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaVoice/Scripts/main.lua. NÃ£o editar.
 -- MafiaVoice: sons de reação e murmúrio ambiente para civis e puppets.
 --
 -- Fonte de áudio: eventos Wwise/AkAudio do próprio jogo, postados por

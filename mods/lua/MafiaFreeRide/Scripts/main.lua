@@ -13,6 +13,7 @@ local MODULES = {
     "police",          -- MafiaPolice: ouve crimes no barramento _G.MFR
     "pedestrians",     -- MafiaPedestrians: usa MCC_API (pânico), MafiaTraffic.State.samples e MafiaPolice
     "ai",              -- MafiaAI: reaquisição de agachado, busca na LKP e audição de tiros
+    "allies",          -- MafiaAllies: aliados recrutáveis (gangue), follow/combate/carro
     "vehicle_damage",  -- MafiaVehicleDamage: fumaça, fogo, explosão e cadeia
     "world",           -- MafiaWorld: ciclo de dia e noite e clima dinâmico
     "economy",         -- MafiaEconomy: desmanche do Pasquali

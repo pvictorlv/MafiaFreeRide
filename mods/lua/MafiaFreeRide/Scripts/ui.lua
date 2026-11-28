@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaUI/Scripts/main.lua. Não editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaUI/Scripts/main.lua. NÃ£o editar.
 -- MafiaUI: fonte, cores, painéis, prompt, toast e confirmação no estilo do jogo.
 --
 -- Substitui o "visual de debug" dos mods pelos tokens reais da UI nativa (Noesis/XAML),

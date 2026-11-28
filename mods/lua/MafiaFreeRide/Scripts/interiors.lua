@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaInteriors/Scripts/main.lua. Não editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaInteriors/Scripts/main.lua. NÃ£o editar.
 -- MafiaInteriors: abre no Free Ride interiores de missão que o jogo deixa trancados.
 --
 -- Um interior fica trancado no Free Ride por duas travas (notes/interiors.md):
@@ -59,6 +59,9 @@ local CONFIG = {
         "/Game/Nero/WorldInteractionsLibrary/SharedWIs/UniversalWIs/BP_WISOStandSideTalkingDuo_V3.BP_WISOStandSideTalkingDuo_V3_C",
         "/Game/Nero/WorldInteractionsLibrary/SharedWIs/UniversalWIs/BP_WISOStandTalkSoloFem.BP_WISOStandTalkSoloFem_C",
     },
+    -- Tripwire de diagnóstico: loga módulo/ator/endereço imediatamente antes de cada leitura de
+    -- struct (K2_GetActorLocation). Ligar só para investigar um dump; desligado não loga nada.
+    DEBUG = false,
 }
 
 -- off    = camadas que ficam ativas no Free Ride e trancam o interior (vão para Unloaded)
@@ -150,6 +153,10 @@ local INTERIORS = {
 
 local LIGHT_STATE_CLASS = "/Game/Nero/LocationSystem/BP_LocationState_Lights.BP_LocationState_Lights_C"
 local LIGHTS_REASSERT_SEC = 60
+-- Orçamento de trabalho por varredura: no máximo ~50 atores por chamada de boostLights/scanRooms.
+-- O cursor fica no estado; o resto é processado nos ticks seguintes (o scan de 15 s não pode
+-- segurar o game thread com centenas de conversões de struct de uma vez).
+local SCAN_CHUNK = 50
 
 local STATE_UNLOADED, STATE_ACTIVATED = 0, 2
 local RF_INTERNAL_UNREACHABLE = 0x10000000
@@ -166,6 +173,15 @@ local function valid(o)
     if not (ok and v == true) then return false end
     local okF, dead = pcall(function() return o:HasAnyInternalFlags(RF_INTERNAL_UNREACHABLE) end)
     return okF and dead ~= true
+end
+
+-- Ator vivo para leitura de struct: valid() (IsValid + Unreachable) e sem destruição pendente.
+-- Componentes não têm bActorIsBeingDestroyed; neles o pcall falha e o objeto conta como vivo
+-- (alive só é usado em atores, mas valid segue valendo para componentes de luz).
+local function alive(a)
+    if not valid(a) then return false end
+    local okD, dying = pcall(function() return a.bActorIsBeingDestroyed end)
+    return (not okD) or dying ~= true
 end
 
 local function unwrap(e)
@@ -206,6 +222,9 @@ local S = {
     lightSeen = {},       -- [nome completo do BP_Light] = { a, addr, interior = id|false, comps } (por mundo)
     doorZ = {},           -- [interior id] = { Z das portas do prédio } (por mundo)
     roomSeen = {},        -- [nome completo do volume de sala] = { addr, interior = id|false, spot } (por mundo)
+    posCache = {},        -- [nome completo do ator] = { addr, X, Y, Z }: posição estática (por mundo)
+    lightCursor = nil,    -- cursor da varredura fatiada de luzes (até SCAN_CHUNK atores/chamada)
+    roomCursor = nil,     -- cursor da varredura fatiada de volumes de sala
     npc = {},             -- [interior id] = { WISOs criados pelo mod } (por mundo)
     active = false,      -- último contexto (Free Ride fora de job) para logar a transição
 }
@@ -245,6 +264,7 @@ local function refreshWorld()
         S.world, S.layerAssets, S.original, S.applied, S.doors, S.lightsAt = addr, {}, {}, {}, {}, {}
         S.doorScanAt = nil
         S.lightSeen, S.doorZ, S.npc, S.roomSeen = {}, {}, {}, {}
+        S.posCache, S.lightCursor, S.roomCursor = {}, nil, nil
     end
     return true
 end
@@ -345,7 +365,7 @@ local function loadedDoors()
     if not pcall(function() gs:GetAllActorsOfClass(world, cls, arr) end) then return out end
     for _, e in ipairs(arr) do
         local door = unwrap(e)
-        if valid(door) then out[#out + 1] = door end
+        if alive(door) then out[#out + 1] = door end
     end
     return out
 end
@@ -353,6 +373,7 @@ end
 -- Filtro barato, sem struct: o nome da classe começa com um dos prefixos do interior.
 local function classMatches(door, prefixes)
     if not prefixes then return true end
+    if not alive(door) then return false end
     local ok, cn = pcall(function() return door:GetClass():GetFName():ToString() end)
     if not (ok and type(cn) == "string") then return false end
     cn = cn:lower()
@@ -362,12 +383,41 @@ local function classMatches(door, prefixes)
     return false
 end
 
--- Está na área (plano XY)? Devolve também a posição lida, para não ler de novo.
-local function inArea(door, area)
-    local ok, l = pcall(function() return door:K2_GetActorLocation() end)
-    if not (ok and l) then return false end
-    local dx, dy = l.X - area.X, l.Y - area.Y
-    return dx * dx + dy * dy <= area.radius * area.radius, { X = l.X, Y = l.Y, Z = l.Z }
+-- Tripwire (só com CONFIG.DEBUG): nomeia o ponto exato antes de uma leitura de struct. O pcall
+-- não pega access violation; se o dump acontecer, esta linha diz o módulo, a classe, o ator e o
+-- endereço. Chamar SEMPRE depois de alive(), nunca em objeto não confirmado.
+local function tripwire(site, a)
+    if not CONFIG.DEBUG then return end
+    local cls = "?"
+    pcall(function() cls = a:GetClass():GetFName():ToString() end)
+    log(string.format("tripwire %s: %s %s @ %s", site, tostring(cls),
+        tostring(nameOf(a)), tostring(addrOf(a))))
+end
+
+-- Posição de um ator estático (portas, luzes, volumes de sala), com cache por nome completo +
+-- endereço. O ator é lido uma vez por mundo: o scan de 15 s não relê o mesmo struct a cada ciclo;
+-- streaming que recria o ator (outro endereço) invalida a entrada.
+local function actorLoc(a)
+    local okP, key = pcall(function() return a:GetFullName() end)
+    if not (okP and type(key) == "string") then return nil end
+    local addr = addrOf(a)
+    local rec = S.posCache[key]
+    if rec and addr ~= nil and rec.addr == addr then return rec end
+    if not alive(a) then return nil end
+    tripwire("actorLoc " .. key, a)
+    local ok, l = pcall(function() return a:K2_GetActorLocation() end)
+    if not (ok and l) then return nil end
+    rec = { addr = addr, X = l.X, Y = l.Y, Z = l.Z }
+    S.posCache[key] = rec
+    return rec
+end
+
+-- Está na área (plano XY)? A posição vem do cache (actorLoc), nunca relida a cada varredura.
+local function inArea(a, area)
+    local rec = actorLoc(a)
+    if not rec then return false end
+    local dx, dy = rec.X - area.X, rec.Y - area.Y
+    return dx * dx + dy * dy <= area.radius * area.radius, { X = rec.X, Y = rec.Y, Z = rec.Z }
 end
 
 -- Libera as portas da área. Porta aberta conta como liberada: depois de aberta o jogo desliga
@@ -477,9 +527,13 @@ local function boostLights(defs)
     if not (okC and valid(cls)) then return end
     local arr = {}
     if not pcall(function() gs:GetAllActorsOfClass(world, cls, arr) end) then return end
+    -- Varredura fatiada: até SCAN_CHUNK atores por chamada, cursor no estado (por mundo).
+    local first = S.lightCursor or 1
+    if first > #arr then first = 1 end
+    local last = math.min(#arr, first + SCAN_CHUNK - 1)
     local count = {}
-    for _, e in ipairs(arr) do
-        local a = unwrap(e)
+    for i = first, last do
+        local a = unwrap(arr[i])
         local key = nil
         if valid(a) then
             local okP, full = pcall(function() return a:GetFullName() end)
@@ -526,6 +580,7 @@ local function boostLights(defs)
             end
         end
     end
+    S.lightCursor = last >= #arr and 1 or last + 1
     for _, d in ipairs(defs) do
         if count[d.id] then log(string.format("%s: %d luz(es) realçada(s)", d.name, count[d.id])) end
     end
@@ -554,9 +609,13 @@ local function scanRooms(defs)
     if not (valid(world) and valid(gs) and cls) then return end
     local arr = {}
     if not pcall(function() gs:GetAllActorsOfClass(world, cls, arr) end) then return end
-    for _, e in ipairs(arr) do
-        local a = unwrap(e)
-        if valid(a) then
+    -- Varredura fatiada (mesmo orçamento das luzes): o resto fica para o próximo tick.
+    local first = S.roomCursor or 1
+    if first > #arr then first = 1 end
+    local last = math.min(#arr, first + SCAN_CHUNK - 1)
+    for i = first, last do
+        local a = unwrap(arr[i])
+        if alive(a) then
             local okP, key = pcall(function() return a:GetFullName() end)
             if okP and type(key) == "string" then
                 local rec = S.roomSeen[key]
@@ -571,6 +630,7 @@ local function scanRooms(defs)
             end
         end
     end
+    S.roomCursor = last >= #arr and 1 or last + 1
 end
 
 local function destroyActor(a)
@@ -683,7 +743,7 @@ end
 ---------------------------------------------------------------------------------------
 local function playerLocation()
     local p = UEHelpers.GetPlayer()
-    if not valid(p) then return nil end
+    if not alive(p) then return nil end
     local ok, l = pcall(function() return p:K2_GetActorLocation() end)
     if not (ok and l) then return nil end
     return { X = l.X, Y = l.Y }

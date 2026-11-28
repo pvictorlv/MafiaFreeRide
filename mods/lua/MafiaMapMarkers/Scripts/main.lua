@@ -571,12 +571,25 @@ local function setIcon(icon, shop, pos, title, desc)
     return ok
 end
 
+-- Lojas do mapa: MafiaEconomy.Shops + oficinas cadastradas no MafiaBodyshop (se carregado).
+-- A lista é lida a cada tick (2 s), então o MafiaBodyshop pode carregar depois deste módulo.
+-- A forma esperada de cada entrada é a mesma das lojas da economia:
+--   { id, name, desc, loc = { X, Y, Z }, rot? }
 local function shopList()
+    local out = {}
     local eco = rawget(_G, "MafiaEconomy")
-    if type(eco) ~= "table" then return nil end
-    local shops = eco.Shops
-    if type(shops) ~= "table" or #shops == 0 then return nil end
-    return shops
+    if type(eco) == "table" and type(eco.Shops) == "table" then
+        for _, s in ipairs(eco.Shops) do out[#out + 1] = s end
+    end
+    local bs = rawget(_G, "MafiaBodyshop")
+    if type(bs) == "table" and type(bs.Shops) == "function" then
+        local ok, list = pcall(bs.Shops)
+        if ok and type(list) == "table" then
+            for _, s in ipairs(list) do out[#out + 1] = s end
+        end
+    end
+    if #out == 0 then return nil end
+    return out
 end
 
 local function shopTitle(shop)

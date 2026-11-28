@@ -367,3 +367,113 @@ rodando a versão anterior até o coordenador rodar `scripts/build-freeride.ps1`
    oculta — não é bug.
 7. **Garagem nativa**: `_G.MafiaBodyshop.StoreInNativeGarage(carro)` deve devolver
    `false, "garagem nativa sem API de guardar carro"` e não pode tocar em save/missão.
+
+## 2026-11-27 — Oficina física (implementada; posições pendentes de sonda)
+
+Decisão do usuário: o bodyshop deixa de ser "G em qualquer lugar" e passa a ser uma oficina
+**física**, com o carro entrando na vaga (estilo GTA V / Mafia II) e câmera cinematográfica.
+Três vagas aprovadas: **garagem do Enzo** (San Celeste), **garagem da vinícola** e **pátio do
+Pasquali** — todas dependem de verificação ao vivo (o carro cabe? o portão abre?).
+
+### Como funciona agora
+
+- `CONFIG.SHOPS` (dados). Cada entrada:
+  `{ id, name, loc = { X=cm, Y=cm, Z=cm }, radius = m (jogador), bayRadius = m (carro),
+     spawn = { X, Y, Z, yaw } (opcional), markerTitle, markerDesc, title, camAngle (opcional) }`.
+  `loc` é o ponto da vaga e serve para o jogador, para o carro e para o marcador. Lista vazia =
+  modo antigo (G).
+- O jogador a pé dentro da área, com um carro **elegível** parado na vaga, vê `E — OFICINA`
+  (`MafiaUI.Prompt`) e abre o painel com E. O título do painel vira o nome da oficina.
+- **Arbitragem do E, sem bloquear o carro.** O prompt da oficina só aparece quando a entrada
+  nativa **não** está disponível. Campos lidos (os mesmos que o `MafiaCarTheft` usa em
+  `readyEnterInteraction`): `Interactable_Enter.InteractableState` (3 = InRange, 4 = Best) +
+  `PrimaryInteraction.CurrentInteractState` (2 = Available) + `IsPlayerEnteringBlocked()`.
+  Na porta, o E é do jogo (entrar); a 2–6 m, o E é da oficina. Nada de
+  `BlockAllPlayerInteractions` — o jogador nunca fica preso no carro.
+- **Câmera.** `cameraStart` spawna `/Script/Engine.CameraActor` a `CAMERA_RADIUS_M` do carro,
+  chama `SetViewTargetWithBlend(cam, 0.6, VTBlend_EaseInOut = 4, 0.5, false)` e orbita
+  `CAMERA_ORBIT_DEG` por passo de 100 ms (`K2_SetActorLocation`/`K2_SetActorRotation`, o mesmo
+  caminho do MafiaAmbient). Reafirma o view target se o jogo trocar. Ao fechar, volta ao pawn
+  com blend e destrói a câmera. Qualquer falha cai na câmera normal (log). `CONFIG.CAMERA`
+  desliga (F12).
+- **G / oficina móvel.** `CONFIG.MOBILE` (F12 "Oficina móvel (G em qualquer lugar)") mantém o
+  comportamento antigo. Default: ligado **enquanto `SHOPS` estiver vazio**; com oficinas,
+  desligado. Com oficinas e móvel desligado, G não faz nada (log explica).
+- **Mapa.** `MafiaBodyshop.Shops()` devolve as oficinas no formato das lojas da economia;
+  `MafiaMapMarkers.shopList()` agora soma `MafiaEconomy.Shops` + `MafiaBodyshop.Shops()`.
+- **Carro salvo.** `spawnPoint()` usa `shop.spawn` quando existe; o yaw do spawner/direto vem
+  de `shop.spawn.yaw`.
+- **Recarga (dofile).** `cleanupPrevious` fecha, para a câmera e limpa o prompt. A tecla E tem
+  flag de registro própria (`_G.MAFIABODYSHOP_eRegistered`), para valer numa sessão que já
+  tinha carregado a versão sem E.
+
+### API nova
+
+`Shops()` (lista para o mapa). `OpenFor(carro, oficina?)` aceita uma oficina explícita — é o
+único jeito de testar a câmera no modo de teste.
+
+### Revisão independente (2026-11-27) — achados aplicados
+
+- **E reavaliado no instante da tecla**: se a entrada nativa ficou disponível entre o prompt e o
+  E, o painel não abre (`nativeEntryAvailable` + distância + carro na vaga, tudo de novo no E).
+- **Câmera**: `cameraStop` só destrói o `CameraActor` depois que o view target sai dele; se o
+  blend não terminar (pausa/morte), insiste 15× a cada 200 ms e força um blend de 0 s. Restaura
+  o pawn mesmo se a câmera já estiver inválida (`viewBroken`).
+- **Loop da câmera**: guarda o PlayerController no início (o `UEHelpers` padrão faz `FindAllOf`;
+  no estado real é `GameplayStatics:GetPlayerController`), readquire no máximo 1×/s, cancela o
+  próprio handle no auto-stop e não chama `getPC()` a cada 100 ms.
+- `close()` usa `pcall(cameraStop, ...)` para que `destroyUi`/`blockMove(false)` sempre rodem.
+- O prompt é reemitido a cada 2 s (o MafiaUI reconstrói o widget em troca de mundo) e só é
+  marcado como mostrado quando `MafiaUI.Prompt` retorna true.
+- `Shops()` devolve `{}` com o módulo desligado; `camAngle` da oficina é respeitado; entradas
+  malformadas de `CONFIG.SHOPS` são ignoradas (sem travar o vigia).
+
+### Verificado ao vivo (2026-11-27 23:57, jogo aberto)
+
+- Com um `DufortCamionette` **parado** (velocidade 0,03 cm/s) e o jogador a 3,2 m, o prompt
+  `E — OFICINA` apareceu (`oficina: prompt E na vaga`). O E abriu o painel:
+  `aberto: DufortCamionette na Oficina (teste) (27 opções na aba PINTURA)`; a câmera orbitou
+  (`câmera: orbitando o carro`).
+- Esc fechou e a câmera voltou (`câmera: voltou ao jogador (Esc)`); o view target voltou ao pawn
+  (`GetViewTarget() == pawn`). O prompt reapareceu em seguida.
+- Ao chegar a **1,4 m do carro** (na porta), o prompt da oficina **sumiu**: a arbitragem pelo
+  `Interactable_Enter` deixou o E nativo (entrar) assumir. Nenhum travamento, nenhum E duplo.
+- A oficina de teste foi criada em runtime com `BS_PROBE.AddShop` no ponto do caminhão; o
+  `dofile` do módulo limpou tudo (`SHOPS=0`).
+
+### Medições de lugares (o que não serve)
+
+- **Palco da garagem nativa (`BP_Garage_C`)**: o ator fica em (270,-55569,15432), mas o
+  `StagePos` está em (431,-55137,**12993**) — 25 m **abaixo** do chão. É a cena usada pela tela
+  da garagem (fora do mapa), não um lugar físico; o `BP_GarageCameraLayout_C` tem as câmeras
+  nesse mesmo espaço. Não serve como oficina dirigível.
+- **Garagem do apartamento (`BPP_PLA_CarusuAp_Garage_01_a_C`)**: o BP está em
+  (870,-55097,15269) e os props internos em (876,-55092,15170), mas o ponto de origem **não tem
+  piso** — o jogador cai no vazio ali. O pátio em volta é sólido e tem carro, mas o prédio não
+  é dirigível no ponto medido.
+- **Garagem da vinícola (`BPP_PLA_SideBuildings_Garage_01_C` em 92766,-96072,16221)**:
+  carregada no Free Ride, mas **teletransportar para lá antes do streaming** derruba o jogador
+  no vazio (chão sem colisão). Se for usada, o jogador precisa **dirigir** até lá.
+- **Restart do jogo às 23:54:47, sem dump de crash** (último dump real é 18:30). O log é um
+  boot novo; provável fechamento externo/pressão de RAM durante os teletransportes. Não repetir
+  teleporte para célula não streamada.
+
+### Pendente — sonda ao vivo (jogo fechado nesta rodada)
+
+Sonda pronta em `production/qa/live/bodyshop_shops_probe.lua` (read-only):
+`_G.BS_PROBE.Smoke()`, `Player()`, `Parked(raioM)`, `Doors(raioM, "Carusu")`, `ShopsCfg()` e
+`CameraTest(segundos)` (abre o painel no carro mais próximo com uma oficina falsa e fecha
+sozinho — é o teste da câmera sem depender de vaga cadastrada).
+
+1. Medir `loc` (e `spawn`/`radius` se preciso) das três vagas. No Pasquali, o ponto precisa de
+   **pelo menos 15 m do desmanche**: o E da economia vende o carro a até 9 m do ponto do fence
+   e considera carro "no desmanche" a até 14 m.
+2. Verificar se o carro cabe, cruza o portão e se o piso é plano em cada vaga.
+3. Verificar a arbitragem do E: na porta deve valer a entrada nativa; a 2–6 m, a oficina. Se o
+   `InteractableState` ficar InRange longe demais (a oficina nunca aparece), cair para a regra
+   de distância dos pontos de entrada dos bancos.
+4. Verificar a câmera (view target, órbita, volta) e captar screenshot em
+   `production/qa/evidence/`. Se o jogo recusar o view target por ~3 s, o módulo desiste e
+   volta à câmera do jogador (log).
+5. Só então preencher `CONFIG.SHOPS`, rebuildar e desligar o móvel por default.
+

@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaTraffic/Scripts/main.lua. Não editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaTraffic/Scripts/main.lua. NÃ£o editar.
 -- MafiaTraffic: tráfego de veículos com motorista NPC no Free Ride.
 --
 -- Como funciona (detalhes, offsets e evidências ao vivo em notes/traffic.md):
@@ -513,10 +513,15 @@ local function valid(o)
     return ok and r == true
 end
 
--- Ator vivo: válido e não marcado para destruição. (Ao vivo, IsActorBeingDestroyed() pela
--- Lua devolveu false para atores já destruídos; o campo bActorIsBeingDestroyed é confiável.)
+local RF_INTERNAL_UNREACHABLE = 0x10000000
+
+-- Ator vivo: válido, não condenado pelo GC (flag Unreachable: IsValid pode dar true para objeto
+-- já condenado) e não marcado para destruição. (Ao vivo, IsActorBeingDestroyed() pela Lua
+-- devolveu false para atores já destruídos; o campo bActorIsBeingDestroyed é confiável.)
 local function alive(a)
     if not valid(a) then return false end
+    local okU, unreach = pcall(function() return a:HasAnyInternalFlags(RF_INTERNAL_UNREACHABLE) end)
+    if not okU or unreach then return false end
     local ok, dying = pcall(function() return a.bActorIsBeingDestroyed end)
     return ok and dying ~= true
 end
@@ -554,6 +559,17 @@ local function nameOf(o)
     return nil
 end
 
+-- Tripwire (só com CONFIG.Debug): nomeia o módulo, o ator e o endereço imediatamente antes de
+-- uma leitura que devolve struct. O pcall não pega access violation; se o dump acontecer, esta
+-- linha é a última do log e aponta o chamador. Chamar depois de alive/isLive, nunca antes.
+local function tripwire(site, o)
+    if not CONFIG.Debug then return end
+    local cls = "?"
+    pcall(function() cls = o:GetClass():GetFName():ToString() end)
+    log(string.format("tripwire %s: %s %s @ %s", site, tostring(cls),
+        tostring(nameOf(o)), tostring(addrOf(o))))
+end
+
 -- Caminho completo da classe do ator, no formato que o resolve/LoadAsset aceita
 -- ("/Game/.../BP_X.BP_X_C"). Só chamar em ator já confirmado vivo. Usado para recriar o
 -- veículo protegido no mundo novo.
@@ -584,7 +600,7 @@ local function pick(list) return list[math.random(1, #list)] end
 --    UObjectLibrary no RootSet (Objects: TArray<UObject*>) enquanto o tráfego está ligado;
 --  * objeto marcado Unreachable (condenado pelo GC) nunca é usado nem fixado: espera e tenta de novo.
 local RF_INTERNAL_ROOTSET = 0x40000000
-local RF_INTERNAL_UNREACHABLE = 0x10000000
+-- RF_INTERNAL_UNREACHABLE já declarado no bloco de alive() (topo do arquivo).
 local PIN_NAME = "MafiaTraffic_Pin"
 local RESOLVE_RETRY_SEC = 20
 
@@ -953,6 +969,8 @@ local function scriptedVehicleNear(playerLoc)
     for _, v in ipairs(actorsOfClass(CONFIG.VehicleClass)) do
         local ok, scripted = pcall(function()
             if v:ActorHasTag(FName(CONFIG.VehicleTag)) then return false end
+            -- Carro de escolta da gangue (MafiaAllies) segue spline atrás do jogador: não é missão.
+            if v:ActorHasTag(FName("MafiaAlliesEscort")) then return false end
             if not v:IsFollowingSpline() then return false end
             return dist2(v:K2_GetActorLocation(), playerLoc) < CONFIG.ScriptedVehicleRadius
         end)
@@ -2559,6 +2577,8 @@ local function beginReverse(car, v, t, clearance, stuckFor, obs)
     car.reverseTries = (car.reverseTries or 0) + 1
     car.reversing, car.reversePhase = true, "backing"
     car.reverseStartedAt, car.reverseUntil = t, t + CONFIG.StuckReverseSec
+    car.reverseEndLogged = nil
+    tripwire("beginReverse loc", v)
     car.reverseStartLoc = v:K2_GetActorLocation()
     car.lastReverseAt, car.stuckSince, car.stuckAtLoc, car.stuckGaveUp = t, nil, nil, nil
     car.reverseKickAt, car.reverseKickDone, car.reverseSteerLogged = nil, nil, nil
@@ -2625,34 +2645,64 @@ local function endReverse(car, v, t, why)
     -- Já está no settle (suspensão/desligamento repetindo o cancelamento a cada 250 ms):
     -- não reescreve o prazo, senão o settle nunca termina.
     if car.reversePhase == "settle" then return end
-    local loc = v:K2_GetActorLocation()
-    car.reverseMoved = car.reverseStartLoc and dist2(car.reverseStartLoc, loc) or 0
-    car.reverseEndLoc = { X = loc.X, Y = loc.Y, Z = loc.Z }
+    -- Sem leitura de struct em ator fora do conjunto vivo: usa a última posição conhecida e
+    -- encerra a ré sem tocar no veículo (o ciclo do carro resolve a perda).
+    local live = isLive(v, "veh", car.vehicleName)
+    local loc = car.lastLoc
+    if live then
+        tripwire("endReverse loc", v)
+        local okL, l = pcall(function() return v:K2_GetActorLocation() end)
+        if okL and l then loc = l end
+    end
+    car.reverseMoved = (car.reverseStartLoc and loc) and dist2(car.reverseStartLoc, loc) or 0
+    car.reverseEndLoc = loc and { X = loc.X, Y = loc.Y, Z = loc.Z } or nil
     car.reversePhase, car.reverseSettleUntil = "settle", t + CONFIG.StuckSettleSec
-    pcall(function()
-        v:StopFollowingSplinePath()
-        v:SetPower(0)
-        v:SetGear(1)
-        v:SetBrake(1)
-        v:SetHandbrake(0)
-        v:SetSteering(0)
-    end)
+    if live then
+        pcall(function()
+            v:StopFollowingSplinePath()
+            v:SetPower(0)
+            v:SetGear(1)
+            v:SetBrake(1)
+            v:SetHandbrake(0)
+            v:SetSteering(0)
+        end)
+    else
+        car.reversing, car.reversePhase, car.obsLimit = nil, nil, nil
+    end
     -- Rota inválida: não há o que retomar; solta o carro para o tick decidir (como antes).
     if not (car.route and routeValid(car.route)) then
         car.reversing, car.reversePhase, car.obsLimit = nil, nil, nil
         car.reverseFailedRoute = true
         -- Freio de mão NÃO: o reroute do tick seguinte chama startDriving, que só solta os
         -- freios agora; deixar o de mão armado trava o carro na vista (revisão 2026-11-27).
-        pcall(function() v:SetPower(0); v:SetBrake(1); v:SetHandbrake(0) end)
+        if live then
+            pcall(function() v:SetPower(0); v:SetBrake(1); v:SetHandbrake(0) end)
+        end
     end
-    if why ~= "fim" then
-        log("ré: " .. tostring(car.vehicleName or "carro") .. ": " .. why)
+    -- Fim da ré sempre no log (uma vez por ré), inclusive "fim" e "rota inválida".
+    if not car.reverseEndLogged then
+        car.reverseEndLogged = true
+        log("ré: " .. tostring(car.vehicleName or "carro") .. ": " .. tostring(why)
+            .. (live and "" or " (veículo sumiu)"))
     end
 end
 
 -- Máquina de estados da recuperação. Devolve true quando ela está no comando do carro (a reação
 -- normal a obstáculos não age neste passo). obs/spd vêm de obstacleAhead.
 local function updateReverse(car, v, obstacles, t, obs, spd)
+    -- O veículo precisa continuar no conjunto vivo do tick (endereço + nome). Se não estiver,
+    -- NENHUMA chamada é feita nele: usa a última posição conhecida e abandona a ré. Devolve true
+    -- para a reação normal também não tocar no ator; o ciclo do carro (verifyCar/*Lost) resolve
+    -- a perda no próximo tick.
+    if not isLive(v, "veh", car.vehicleName) then
+        if car.reversing then
+            car.reversing, car.reversePhase, car.obsLimit, car.stuckSince = nil, nil, nil, nil
+            car.lastReverseResult = "veículo sumiu"
+            log("ré: " .. tostring(car.vehicleName or "carro") .. ": veículo sumiu; ré abandonada")
+        end
+        return true
+    end
+    tripwire("updateReverse loc", v)
     local loc = v:K2_GetActorLocation()
     local stepMove = car.obsPrevLoc and dist2(car.obsPrevLoc, loc) or 0
     car.obsPrevLoc = { X = loc.X, Y = loc.Y, Z = loc.Z }
@@ -3109,6 +3159,8 @@ local function obstacleList()
             local ad = addrOf(a)
             local isPlayer = ad ~= nil and ad == pa
             local ok, l, vel, fw, pv = pcall(function()
+                -- O ator pode ter morrido entre o snapshot e este passo: nenhuma leitura nele.
+                if not alive(a) then return nil end
                 -- Personagem sentado num veículo (motorista/passageiro, preso por attach) não
                 -- conta: o veículo já é o obstáculo (verificado ao vivo).
                 if kind == "chars" and valid(a:GetAttachParentActor()) then return nil end
@@ -3130,6 +3182,7 @@ local function obstacleList()
                     local okP, inV = pcall(function() return a:IsPlayerInVehicle() == true end)
                     pv = okP and inV == true
                 end
+                tripwire("obstacleList " .. kind, a)
                 return a:K2_GetActorLocation(), a:GetVelocity(), f, pv
             end)
             if ok and l then

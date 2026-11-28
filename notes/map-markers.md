@@ -133,6 +133,11 @@ API `_G.MafiaMapMarkers`: `State`, `Config`, `Status()`, `Refresh()`, `Calibrate
 
 ## Histórico
 
+- 2026-11-27: `shopList()` passou a somar as lojas do `MafiaEconomy` com as **oficinas
+  cadastradas no `MafiaBodyshop`** (`_G.MafiaBodyshop.Shops()`, formato id/name/desc/loc/rot).
+  A lista é lida a cada tick, então o bodyshop pode carregar depois deste módulo. Com as duas
+  fontes vazias o comportamento é o antigo (nenhum ícone). Ainda não testado ao vivo: depende
+  de `CONFIG.SHOPS` estar preenchido na sonda das oficinas.
 - 26/11, sessão com o jogo aberto: descoberto o controller/cache/data model; leitura de
   campos e do `GetIconIDStr`; mapa de bounds; assinaturas por reflexão; crash ao ler TMap
   com `ForEach` (evitar). O jogo foi fechado pelo usuário por RAM e reaberto; o módulo

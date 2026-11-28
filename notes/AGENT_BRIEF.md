@@ -127,6 +127,13 @@ guardados de iterações anteriores (atores podem ter sido destruídos).
   também com outros módulos. Mitigação no MafiaInteriors: filtro pelo nome da classe antes de ler
   posição, varredura a cada 15 s, uma leitura da posição do jogador por ciclo. Regra: **não leia
   posição (ou outro struct) de dezenas de atores por ciclo**; filtre por nome primeiro.
+- **2026-11-27 18:03: crash em `push_nameproperty` (leitura em 0x70)** na GameThread, em
+  `call_ufunction_from_lua` dentro de um `pcall` da ponte. A sonda chamou
+  `UNeroFactionSubsystem:GetAttitudeTowards(a, b)` com strings Lua nos parâmetros `FName`
+  (`const FName&`); o UE4SS quebrou convertendo a string. O `MafiaPolice.ClearAll` anterior
+  terminou (log próprio). Regra: **nunca passe string crua para parâmetro `FName`**; use
+  `FName("...")` (ou evite a função). `pcall` não pega access violation. Nota:
+  `notes/crash-2026-11-27-1803.md`; dump em `production/qa/evidence/crash-2026-11-27-1803/`.
 - A ponte agora **recusa comandos quando não há jogador válido** (menu/carregando); responda
   "RECUSADO..." Para comandos que não tocam no mundo, inclua o texto `--menu-ok` em qualquer lugar do
   código (por exemplo como comentário no fim; não como primeiro argumento do bridge.py).

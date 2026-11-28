@@ -791,6 +791,11 @@ mas o jogo só marca a mira quando o botão de mira está ativo. O `checkThreats
   `LineOfSightTo` do controller. Motivo: o `LineOfSightTo` falhava para civil sentado/
   encostado em WISO (o prop/cadeira tapava o centro da cápsula) e o NPC ficava plantado.
   Uma variante com `LineTraceSingle` foi tentada e **revertida** — ver crashes.
+- **O NPC precisa VER o jogador**: `npcSeesPlayer` exige que a frente do civil
+  (`GetActorForwardVector`) aponte para o jogador dentro de `THREAT_NPC_FOV_DEG` (75° de
+  meio-ângulo, 150° total). De costas ou de lado, a arma não gera medo. O **pânico de TIRO**
+  (`panicAround` no `shots_fired`) continua sem filtro de direção: todos os que ouvem o
+  disparo reagem, mesmo de costas.
 - Menu F12: "Medo com a arma na mão" (`weapon_out`), padrão ligado; lido do config.ini.
 - No `MafiaAmbient`, o mesmo cenário para **puppets**: `tryThreatReaction` aceita
   `Character.WeaponUnholstered` sozinho, com `WeaponOutRange` 7 m e cone de 25°; o alvo é
@@ -811,3 +816,25 @@ Unreachable). Os módulos checam `alive`; os probes usavam só `valid`. Nenhum c
 loops normais do mod. A variante `threatLos`/`LineTraceSingle` no MCC foi revertida por
 precaução (o brief registra crash em `setup_member_functions` nesse caminho). Evitar varreduras
 amplas na ponte sem `alive`/API do módulo.
+
+## Rodada 2026-11-27 18:00 — aliados do MafiaAllies ignorados
+
+A pedido do usuário, atores com tag de ATOR `MafiaAlliesMember` ou `MafiaAllies` (recrutáveis
+e membros da gangue do MafiaAllies) não são mais tratados como civis:
+
+- helper `isAlliesActor(a)` em `mods/lua/MafiaCivilianCombat/Scripts/main.lua` (logo antes de
+  `isAmbientCivilian`, perto da linha 690): `ActorHasTag(FName("MafiaAlliesMember"))` ou
+  `ActorHasTag(FName("MafiaAllies"))` em pcall; são tags de ator, não gameplay tags;
+- barrado no topo de `isAmbientCivilian`, `threatenCivilian` e `fleeFrom`, e em `panicAround`
+  (pawn com tag é pulado). Resultado: aliados não tomam medo da arma, não fogem e não emitem
+  `civilian_threatened`;
+- civis normais: nenhuma mudança. Sem teste ao vivo nesta rodada (o jogo ficou fechado).
+
+## Hardening 2026-11-27 18:30 — getter de posição em `fleeLeg`
+
+- `fleeLeg` (~1079) lia `civ:K2_GetActorLocation()` diretamente. Agora a leitura está num pcall com
+  `alive(civ)` imediatamente antes; se o ator morreu entre o destino e a leitura, a perna é pulada
+  (`return false, "gone"`, conta falha) sem chamar UFunction no ator. O `civsByPath` continua
+  re-resolvendo o civil por caminho a cada passo. O `alive` do módulo já tinha Unreachable +
+  `IsActorBeingDestroyed`. Contexto: crash 18:30 (`luaH_getshortstr` -> struct de retorno).
+- Parse OK; bundle `civilian_combat.lua` rebuildado. Nada testado ao vivo.

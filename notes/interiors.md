@@ -191,3 +191,25 @@ deles vira ponto de gente (chão = porta mais alta 0,5 m abaixo do centro). Resu
 civis, Tonnara 7, Tannery 5 em 2 de 3 grupos. O terceiro do Tannery ficou vazio: o chão escolhido foi
 o da porta do porão (Z 4930) e o jogo não pôs ninguém no WISO. Ordem de preferência dos pontos: luz
 de teto, volume de sala, outras luzes.
+
+## Hardening contra o crash de 18:30 (2026-11-27)
+
+O crash `luaH_getshortstr` -> `convert_struct_to_lua_table` (dump em
+`production/qa/evidence/crash-2026-11-27-1830/`) é da família do 15:41: leitura de posição
+(struct) por UFunction no game thread. Mitigações neste módulo:
+
+- `alive(a)` novo (IsValid + `HasAnyInternalFlags(0x10000000)` + `bActorIsBeingDestroyed` em
+  pcall), usado imediatamente antes de cada `K2_GetActorLocation`; `valid()` continua para
+  componentes de luz (que não têm o campo de ator).
+- **Cache de posição**: `S.posCache[nomeCompleto] = { addr, X, Y, Z }` (novo `actorLoc`). Portas,
+  luzes e volumes de sala são estáticos: a posição é lida **uma vez por mundo**, não a cada
+  varredura de 15 s. Entrada invalidada quando `GetAddress()` muda (ator recriado pelo streaming);
+  o cache é zerado na troca de mundo e a recarga do módulo cria um estado novo.
+- **Varredura fatiada**: `boostLights` e `scanRooms` processam no máximo `SCAN_CHUNK = 50` atores
+  por chamada, com cursor em `S.lightCursor`/`S.roomCursor`; o resto vai nos ticks seguintes.
+  `openDoors`/`inArea` passam pelo mesmo cache; `classMatches` recusa ator morto antes de `GetClass`.
+- **Tripwire** (`CONFIG.DEBUG`, padrão `false`): loga `tripwire actorLoc <nome>: <classe> <ator> @
+  <endereço>` imediatamente antes do getter; ligar só para investigar um dump.
+- `playerLocation` e `loadedDoors` usam `alive` em vez de `valid`.
+
+Parse OK; bundle `interiors.lua` rebuildado. Nada testado ao vivo nesta rodada.

@@ -484,3 +484,16 @@ E num carro com motorista vivo + DRAW_WEAPON_ON_THEFT:
 7. **F12 "Arma apontada tira o motorista"**: ligar/desligar deve valer na hora (sem recarregar) e
    persistir no config.ini; mirar num motorista com a opção ligada inicia o job `aimMode`.
 8. **MafiaUI ausente**: o roubo continua e as recusas só aparecem no log (pcall).
+
+## Carro estacionado travado (bug 2026-11-28)
+
+Relato: carro de cenário parado (DufortCamionette, sem motorista) não deixava entrar; o log só
+mostrava `carro sem motorista: o jogo cuida da entrada/saída (nenhum job)`. Carros LivingWorld
+estacionados nascem com `IsPlayerEnteringBlocked()`/`IsMiscPlayerInteractionsBlocked()` = true,
+então o E nativo não faz nada. A oficina (G) não era a causa: ela abre em qualquer carro a 6 m.
+
+Correção (não verificada ao vivo): no ramo de carro vazio, se um dos dois bloqueios estiver
+ligado e `CONFIG.UNLOCK_PARKED_CARS`, aplica as mesmas salvaguardas do roubo
+(`unsafeContextReason`, `vehicleIneligibleReason` com contexto de missão) e chama
+`unlockVehicle` (verificado ao vivo em carro LivingWorld: entBlocked -> false). O jogador aperta
+E de novo para a entrada nativa. Log: `carro estacionado destrancado: <nome> (...)`.

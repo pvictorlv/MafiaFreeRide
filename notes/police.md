@@ -22,7 +22,7 @@ módulo do MafiaFreeRide. Testes pela ponte em `mods/lua/MafiaPolice/tests/`.
 | Viatura + perseguição | **Verificado**: viatura da polícia (Dufort Camionette Police) com 2 policiais sentados percorreu ~75 m pelo spline dinâmico do mod, a 20–44 km/h, freou a 20 m, equipe desceu e virou policial a pé hostil |
 | Fim da perseguição e limpeza | **Verificado**: nível 0 → policiais e viatura removidos fora da vista; 0 atores com a tag `MafiaPolice` e 0 `BP_Carabinieri_C` depois |
 | Órfãos de uma carga anterior | **Verificado**: estado Lua novo achou 2 atores com a tag e destruiu |
-| Crimes pelo barramento | **Verificado** (emitidos à mão pela ponte): `shots_fired` com 1 testemunha +12, `civilian_threatened` +8, `civilian_killed` com 2 testemunhas +45 (nível 2); `civilian_killed` sem testemunha +0 |
+| Crimes pelo barramento | **Verificado** (emitidos à mão pela ponte): `shots_fired` com 1 testemunha +12, `civilian_threatened` +8 (histórico; removido em 27/11), `civilian_killed` com 2 testemunhas +45 (nível 2); `civilian_killed` sem testemunha +0 |
 | Loop real, tecla, recarga no MafiaFreeRide, morte do jogador | **Não verificado** (ver "Teste manual"). Todo o resto rodou com o código do mod (modo de teste, `Tick()` chamado pela ponte) |
 
 ## Nível de procurado
@@ -34,7 +34,7 @@ módulo do MafiaFreeRide. Testes pela ponte em `mods/lua/MafiaPolice/tests/`.
 | `civilian_killed` | 45 | 0 |
 | `shots_fired` (cooldown 3 s) | 12 | 0 |
 | `car_stolen` (o motorista conta como testemunha) | 20 | 0 |
-| `civilian_threatened` (a vítima conta) | 8 | 0 |
+| ~~`civilian_threatened`~~ (removido em 27/11: ver abaixo) | — | — |
 | `cop_killed` (detectado pelo mod) | 50 | ×0,5 |
 
 - Testemunha: civil vivo (`NeroCivilianCharacter`, sem ragdoll) no raio do crime (25–40 m), lido com
@@ -45,6 +45,11 @@ módulo do MafiaFreeRide. Testes pela ponte em `mods/lua/MafiaPolice/tests/`.
 - Morte de policial: só conta como crime com o jogador a até 80 m e não nos 5 s depois de descer da
   viatura (sem instigador à mão).
 - Tempo: `GameplayStatics:GetTimeSeconds` (para na pausa).
+- **`civilian_threatened` não é mais crime (27/11, ~18:00).** A linha saiu de
+  `CONFIG.Crimes`: apontar a arma para um civil não gera calor nem denúncia. O evento continua
+  sendo emitido pelo MCC para medo/voz dos NPCs. O procurado segue subindo por tiros
+  (`shots_fired`), mortes (`civilian_killed`, `cop_killed`), roubo de carro, explosões e venda
+  suspeita. `reportCrime` já retorna cedo quando o tipo não está na tabela.
 
 ## Resposta
 
@@ -506,3 +511,13 @@ canal a, 27/11). Pendente: render/reaplicação do storyboard, sensação de inp
 perseguição real. Roteiro: crime testemunhado → `pending` ("DENÚNCIA") → `dispatched`
 ("A CAMINHO") → `search` ("INVESTIGANDO" no nível 1, "BUSCANDO" no 2+) → `seen` ("VISTO") →
 `escape` ("ESCAPANDO"); conferir que o HUD UMG não pisca nem some e que o banner some sozinho.
+
+## `alive` endurecido (2026-11-27, crash 18:30)
+
+- `alive(a)` passou a exigir `IsValid`, ausência de `HasAnyInternalFlags(0x10000000)` (Unreachable,
+  objeto condenado pelo GC) e `bActorIsBeingDestroyed ~= true` (pcall). Antes só olhava o campo de
+  destruição. Vale para todos os usos (spawn, perseguição, veículos, HUD).
+- `ClearAll` **não** foi reestruturado: o crash de 18:30 veio 17 s depois dele e sem comando da
+  ponte; ele é risco de limpeza de teste, não a causa do frame. O log `removidos N policiais e M
+  viaturas` segue informativo.
+- Parse OK; bundle `police.lua` rebuildado. Nada testado ao vivo.

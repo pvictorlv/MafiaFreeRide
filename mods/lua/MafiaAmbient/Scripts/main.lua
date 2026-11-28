@@ -183,6 +183,10 @@ local CONFIG = {
     WeaponOutReact = true,
     WeaponOutRange = 700,
     WeaponOutConeDeg = 25,
+    -- O puppet só toma medo da arma se estiver VENDO o jogador: a frente dele precisa apontar
+    -- para o jogador dentro deste meio-ângulo (150° total). De costas não reage à arma; o
+    -- pânico de TIRO continua valendo para todos (ele ouve o disparo).
+    NpcFovDeg = 75,
     -- Arma apontada para um grupo: além do alvo, os puppets num raio curto também se assustam.
     AimGroupRadius = 800,
     AimGroupMax = 3,
@@ -2603,15 +2607,31 @@ local function drainPanicQueue(t)
     return started
 end
 
+-- O puppet está vendo o jogador? A frente do ator precisa apontar para ele dentro de
+-- NpcFovDeg. De costas/virado para outro NPC não toma medo da arma; o pânico de TIRO é outro
+-- caminho (ouvir o disparo) e não usa este filtro.
+local function puppetSeesPlayer(pup, player)
+    local loc = locOf(pup)
+    local ploc = locOf(player)
+    local f = nil
+    pcall(function() f = pup:GetActorForwardVector() end)
+    if not (loc and ploc and type(f) == "table" and type(f.X) == "number") then return false end
+    local dx, dy, dz = ploc.X - loc.X, ploc.Y - loc.Y, (ploc.Z + 40) - loc.Z
+    local len = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if len < 1 then return true end
+    local dot = (dx * f.X + dy * f.Y + dz * f.Z) / len
+    return dot >= math.cos(math.rad(CONFIG.NpcFovDeg))
+end
+
 -- Susto curto em volta de um alvo (arma apontada): só enfileira; o alvo principal já foi
--- promovido na hora. Devolve quantos entraram na fila.
-local function enqueuePanicAround(center, t, maxN, radius, cooldown, threat)
+-- promovido na hora. Devolve quantos entraram na fila. Só entra quem também vê o jogador.
+local function enqueuePanicAround(center, t, maxN, radius, cooldown, threat, player)
     if not center then return 0 end
     local cands = panicCandidatesAround(center, t, radius)
     local n = 0
     for _, c in ipairs(cands) do
         if n >= maxN then break end
-        if not S.promotions[c.path] then
+        if not S.promotions[c.path] and (not player or puppetSeesPlayer(c.pup, player)) then
             if enqueuePanic(c.path, "flee", threat or center, cooldown, t) then
                 n = n + 1
             end
@@ -2729,7 +2749,8 @@ local function tryThreatReaction(player, t)
         if e then
             local pup = e.actor
             local loc = locOf(pup)
-            if loc then
+            -- Arma apontada/na mão só assusta quem está vendo o jogador.
+            if loc and puppetSeesPlayer(pup, player) then
                 local point = { X = loc.X, Y = loc.Y, Z = loc.Z + CONFIG.TorsoOffset }
                 local tr = rayMetrics(cam, fwd, point)
                 if tr > 0 and tr <= range then
@@ -2761,7 +2782,7 @@ local function tryThreatReaction(player, t)
         -- O grupo em volta do alvo mirado também se assusta (raio curto, 3 no máximo). Não gasta
         -- o cooldown global do tiro; a fila drena nos ticks seguintes.
         local n = enqueuePanicAround(best.loc, t, CONFIG.AimGroupMax, CONFIG.AimGroupRadius,
-            CONFIG.AimPuppetCooldownSec, ploc)
+            CONFIG.AimPuppetCooldownSec, ploc, player)
         dbg(string.format("arma apontada: alvo promovido; %d no grupo enfileirado", n))
     elseif reason == "max_active" or reason == "MCC indisponível/inativo" then
         enqueuePanic(best.path, "flee", ploc, CONFIG.AimPuppetCooldownSec, t, true)

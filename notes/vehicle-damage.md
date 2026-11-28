@@ -196,3 +196,11 @@ Verificado ao vivo (canal v, carro de teste a 51 m do jogador, sem outros carros
 4. Civis perto morrem arremessados; os de longe fogem. Ficar perto tira vida do jogador.
 5. Bater o carro muitas vezes: fumaça e, no fim, fogo. Sair do carro em chamas e correr.
 6. Resistência alta: o dobro de tiros/batidas. Baixa: bem menos.
+
+## `alive` endurecido (2026-11-27, crash 18:30)
+
+- `alive(a)` agora exige `IsValid`, ausência de `HasAnyInternalFlags(0x10000000)` (Unreachable,
+  objeto condenado pelo GC) e `bActorIsBeingDestroyed ~= true` (pcall). Antes só lia o campo de
+  destruição; `IsValid` pode dar true para objeto já condenado pelo GC. Nenhuma lógica de dano
+  mudou.
+- Parse OK; bundle `vehicle_damage.lua` rebuildado. Nada testado ao vivo.

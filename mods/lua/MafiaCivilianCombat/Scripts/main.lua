@@ -130,6 +130,10 @@ local CONFIG = {
     WEAPON_OUT_THREAT = true,                 -- (menu) medo com a arma na mão
     WEAPON_OUT_RANGE = 700.0,                 -- cm
     WEAPON_OUT_CONE_DEG = 22.0,               -- meio-ângulo (não é mira)
+    -- O NPC só tem medo se estiver VENDO o jogador: a frente dele precisa apontar para o
+    -- jogador dentro deste meio-ângulo. De costas (ou de lado, fora do cone) ele não reage à
+    -- arma — só ao OUVRIR o tiro (pânico de tiro continua sem filtro de direção).
+    THREAT_NPC_FOV_DEG = 75.0,                -- meio-ângulo da visão do NPC (150° total)
     THREAT_VEHICLE_DRIVE_CHANCE = 0.6,        -- motorista ameaçado: acelera e foge (senão sai e corre)
     THREAT_VEHICLE_COOLDOWN_S = 15.0,         -- uma reação por carro nesse intervalo
     DISMOUNT_TIMEOUT_MS = 7000,               -- saída nativa não concluiu: força ExitSeatAndTeleportOut (3,5 s interrompia a saída nativa em andamento)
@@ -679,7 +683,21 @@ local AMBIENT_EXCLUDE_DIRS = {
     "/Civilian/Galante/",
 }
 S.ambient = {}   -- recarga: reavalia (o cache antigo podia ter falso negativo sem definição)
+
+-- Ator do MafiaAllies (recrutável ou membro da gangue) NUNCA é tratado como civil:
+-- não toma medo da arma, não foge e não emite civilian_threatened. É tag de ATOR
+-- (MafiaAlliesMember/MafiaAllies), não gameplay tag; o MafiaAllies põe as duas no ator.
+local function isAlliesActor(a)
+    if not alive(a) then return false end
+    local hit = false
+    pcall(function()
+        hit = a:ActorHasTag(FName("MafiaAlliesMember")) or a:ActorHasTag(FName("MafiaAllies"))
+    end)
+    return hit
+end
+
 local function isAmbientCivilian(civ)
+    if isAlliesActor(civ) then return false end
     if not CONFIG.ONLY_AMBIENT_CIVILIANS then return true end
     local cp = objPath(civ)
     if cp and S.ambient[cp] ~= nil then return S.ambient[cp] end
@@ -1058,7 +1076,19 @@ local function fleeLeg(civ, entry)
         local long = extendFleeDest(civ, ctrl, entry)
         if long then dest, entry.lastChain = long, "longa" end
     end
-    local loc = civ:K2_GetActorLocation()
+    -- Crash 2026-11-27 18:30 (família do 15:41): a conversão do FVector de retorno de
+    -- K2_GetActorLocation dentro do game thread derrubou o UE4SS (luaH_getshortstr ->
+    -- convert_struct_to_lua_table). Reconfere o ator imediatamente antes da leitura; se ele
+    -- morreu entre o destino e aqui, pula a perna (pcall não pega access violation).
+    local loc = nil
+    pcall(function()
+        if not alive(civ) then return end
+        loc = civ:K2_GetActorLocation()
+    end)
+    if not loc then
+        entry.fails = (entry.fails or 0) + 1
+        return false, "gone"
+    end
     -- bAllowPartialPath = false (último argumento): caminho parcial não vira "anda reto até a
     -- cerca". O destino já foi projetado/validado; por isso não pedimos projeção ao engine.
     local ok, r = pcall(function()
@@ -1193,6 +1223,7 @@ end
 -- inválido). M.isFleeing(civ) diz se a fuga está de fato em andamento.
 function M.fleeFrom(civ, threatLoc)
     if not alive(civ) or not threatLoc then return false end
+    if isAlliesActor(civ) then return false end
     local p = objPath(civ)
     if not isAmbientCivilian(civ) then
         -- Diagnóstico do próximo teste: por que um NPC (ex.: em WISO) foi ignorado.
@@ -1285,7 +1316,8 @@ function M.panicAround(loc, radius, exceptPath)
             if alive(pawn) then
                 local pp = objPath(pawn)
                 local inVehicle = vehicleOfAttachment(pawn) ~= nil
-                if pp and pp ~= exceptPath and not S.dead[pp] and not inVehicle then
+                if pp and pp ~= exceptPath and not S.dead[pp] and not inVehicle
+                    and not isAlliesActor(pawn) then
                     local ok, pl = pcall(function() return pawn:K2_GetActorLocation() end)
                     if ok and vdist2(pl, loc) <= r2 then
                         -- Civil já em fuga: fleeFrom só ATUALIZA a ameaça/tempo (não reinicia a
@@ -2551,6 +2583,7 @@ end
 
 function M.threatenCivilian(civ, fromLoc)
     if not alive(civ) then return nil end
+    if isAlliesActor(civ) then return nil end   -- aliado não é civil: sem medo nem denúncia
     local p = objPath(civ)
     if not isAmbientCivilian(civ) then
         if p then S.fleeDiag[p] = "medo recusado: definição não-ambiental (missão/roteiro)" end
@@ -2608,6 +2641,22 @@ function M.threatenCivilian(civ, fromLoc)
     return how
 end
 
+-- O civil está literalmente vendo o jogador? A frente do ator precisa apontar para o jogador
+-- dentro de THREAT_NPC_FOV_DEG. De costas (ou de lado) ele não toma medo da arma; o pânico de
+-- TIRO é outro caminho (ouvir o disparo) e não passa por aqui. A visibilidade do jogador para
+-- o civil já é checada pelo cone/LOS do `checkThreats`; aqui só entra a direção do NPC.
+local function npcSeesPlayer(civ, pawn)
+    local cl, pf, pl = nil, nil, nil
+    pcall(function() cl = civ:K2_GetActorLocation(); pf = civ:GetActorForwardVector() end)
+    pcall(function() pl = pawn:K2_GetActorLocation() end)
+    if not (cl and pf and pl) then return false end
+    local dx, dy, dz = pl.X - cl.X, pl.Y - cl.Y, (pl.Z + 40) - cl.Z
+    local len = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if len < 1 then return true end
+    local dot = (dx * pf.X + dy * pf.Y + dz * pf.Z) / len
+    return dot >= math.cos(math.rad(CONFIG.THREAT_NPC_FOV_DEG))
+end
+
 local function checkThreats(pawn)
     if not CONFIG.THREATEN then return end
     -- Dois gatilhos: mira de verdade (Character.Aiming) com o alcance/cone originais, e arma
@@ -2637,7 +2686,11 @@ local function checkThreats(pawn)
                 local len = math.sqrt(dx * dx + dy * dy + dz * dz)
                 if len > 1 then
                     local dot = (dx * fwd.X + dy * fwd.Y + dz * fwd.Z) / len
-                    if dot > bestDot then best, bestDot, bestD = civ, dot, math.sqrt(d2) end
+                    -- Só vale o civil que está VENDO o jogador; se o melhor pelo cone da
+                    -- câmera estiver de costas, o próximo que vê assume.
+                    if dot > bestDot and npcSeesPlayer(civ, pawn) then
+                        best, bestDot, bestD = civ, dot, math.sqrt(d2)
+                    end
                 end
             end
         end

@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaMenu/Scripts/main.lua. Não editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaMenu/Scripts/main.lua. NÃ£o editar.
 -- MafiaMenu: menu de mods do MafiaFreeRide (F12) e painel genérico de lista para outros módulos
 -- (garagem, lojas...), com a mesma aparência.
 --

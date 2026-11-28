@@ -108,6 +108,10 @@ o pânico matava no máximo 2 por tiro e a seleção do alvo só olhava torso/ca
   `tryThreatReaction` passou a aceitar `Character.WeaponUnholstered` sozinho
   (`WeaponOutReact`, raio 7 m, cone 25°), então puppet em WISO reage com o jogador armado a
   2 m mesmo sem o botão de mira.
+- **Só quem VÊ o jogador**: `puppetSeesPlayer` exige a frente do puppet apontando para o
+  jogador dentro de `NpcFovDeg` (75°, 150° total). De costas/de lado não toma medo da arma; o
+  grupo da mira só enfileira quem também vê. O **pânico de TIRO** continua sem filtro de
+  direção (o NPC ouve o disparo).
 - **Estado**: registro podre é limpo quando a varredura vazia e nenhum puppet está vivo
   (troca de região/streaming); fila e sustos são limpos em troca de mundo, desligar e
   `restoreAll`.

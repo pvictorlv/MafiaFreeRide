@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaVehicleDamage/Scripts/main.lua. Não editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaVehicleDamage/Scripts/main.lua. NÃ£o editar.
 -- MafiaVehicleDamage: dano, fogo e explosão de veículos (módulo do MafiaFreeRide).
 --
 -- O jogo já tem tudo isso nativo no AH13Vehicle (verificado ao vivo, ver notes/vehicle-damage.md):
@@ -57,6 +57,8 @@ local CONFIG = {
     -- continua incendiando normalmente.
     TrafficCollisionFire = false,
     TrafficFireMenuId = "traffic_fire",
+    -- Tag de ator do MafiaAllies (membro da gangue): tiro dele não danifica o carro do jogador.
+    AllyMemberTag = "MafiaAlliesMember",
     TrafficFireMenuName = "Fogo por batida de trânsito",
 
     -- Explosão nativa (escrito em H13ExplosionComponent.ExplosionData antes de Explode()).
@@ -131,11 +133,14 @@ local function valid(o)
     return ok and r == true
 end
 
--- Ator vivo: válido e não marcado para destruição (o campo é confiável; a função, não).
+-- Ator vivo: válido, não condenado pelo GC (flag Unreachable) e não marcado para destruição
+-- (o campo é confiável; a função IsActorBeingDestroyed, não).
 local function alive(a)
     if not valid(a) then return false end
+    local okU, unreach = pcall(function() return a:HasAnyInternalFlags(0x10000000) end)
+    if not okU or unreach then return false end
     local ok, d = pcall(function() return a.bActorIsBeingDestroyed end)
-    return ok and d == false
+    return ok and d ~= true
 end
 
 local function try(ctx, fn, ...)
@@ -702,11 +707,28 @@ local function onAggregateHits(ctx)
         end
     end)
     if #hits == 0 then return end
+    -- Fogo amigo da gangue (bug 2026-11-28): tiro de um membro do MafiaAllies (tag
+    -- MafiaAlliesMember, atirador resolvido do próprio AggregateHits como no MafiaCivilianCombat)
+    -- não soma dano no carro em que o jogador está. Tag de ator, não global de outro mod.
+    local allyShooter = false
+    if not byPlayer then
+        local shooter = nil
+        pcall(function() shooter = ab:GetOwningActorFromActorInfo() end)
+        if not alive(shooter) then
+            shooter = nil
+            pcall(function() shooter = ab:GetAvatarActorFromActorInfo() end)
+        end
+        allyShooter = alive(shooter) and hasTag(shooter, CONFIG.AllyMemberTag)
+    end
     local mission = S.missionNow == true
     local t = now()
     for _, v in ipairs(hits) do
         local e = entryFor(v)
-        if e and refreshEligibility(e, v, mission, t) then
+        local friendly = false
+        if allyShooter then pcall(function() friendly = v:IsPlayerInVehicle() == true end) end
+        if friendly then
+            dlog(string.format("tiro de aliado em %s (carro do jogador) ignorado", e and e.name or "?"))
+        elseif e and refreshEligibility(e, v, mission, t) then
             S.stats.shots = S.stats.shots + 1
             applyDamage(v, e, byPlayer and CONFIG.ShotDamagePlayer or CONFIG.ShotDamageNpc, "shot", t, false, byPlayer)
             dlog(string.format("tiro (%s) em %s -> %.2f", byPlayer and "jogador" or "NPC", e.name, ratioOf(v) or -1))
