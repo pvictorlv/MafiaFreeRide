@@ -31,6 +31,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     OPEN_KEY = Key.F12,
     KEYS = {
@@ -52,12 +77,14 @@ local CONFIG = {
     LABEL_WIDTH = 430,
     VALUE_WIDTH = 230,
     TITLE = "MODS",
-    HINT = "F12 fecha",
-    FOOTER = "Cima/Baixo: escolher    Enter, Esq/Dir: mudar    F12/Esc: fechar",
-    PANEL_FOOTER = "Cima/Baixo: escolher    Enter: selecionar    Esq/Dir: página    Esc/F12: fechar",
+    HINT = T("F12 fecha", "F12 closes"),
+    FOOTER = T("Cima/Baixo: escolher    Enter, Esq/Dir: mudar    F12/Esc: fechar",
+        "Up/Down: choose    Enter, Left/Right: change    F12/Esc: close"),
+    PANEL_FOOTER = T("Cima/Baixo: escolher    Enter: selecionar    Esq/Dir: página    Esc/F12: fechar",
+        "Up/Down: choose    Enter: select    Left/Right: page    Esc/F12: close"),
     OPTION_INDENT = "      ",
-    ON_TEXT = "LIGADO", OFF_TEXT = "DESLIGADO",
-    YES_TEXT = "sim", NO_TEXT = "não",
+    ON_TEXT = T("LIGADO", "ON"), OFF_TEXT = T("DESLIGADO", "OFF"),
+    YES_TEXT = T("sim", "yes"), NO_TEXT = T("não", "no"),
 
     -- Paleta nativa (ColorResources.xaml): Brand_Black/White/Grey/Yellow/Red/Green.
     PANEL_BG = { R = 0.149, G = 0.149, B = 0.149, A = 0.85 }, -- #262626 a 85%
@@ -360,7 +387,7 @@ local function menuView()
     return {
         title = CONFIG.TITLE, hint = CONFIG.HINT,
         info = S.status, infoColor = CONFIG.ERROR_COLOR,
-        help = #rows == 0 and "Nenhum módulo registrado." or CONFIG.FOOTER,
+        help = #rows == 0 and T("Nenhum módulo registrado.", "No modules registered.") or CONFIG.FOOTER,
         items = items, sel = sel, top = top, visible = visible,
     }
 end
@@ -381,13 +408,13 @@ local function panelView()
         }
     end
     local hint = ""
-    if #rows > visible then hint = string.format("%d-%d de %d", p.top, p.top + visible - 1, #rows) end
+    if #rows > visible then hint = string.format(T("%d-%d de %d", "%d-%d of %d"), p.top, p.top + visible - 1, #rows) end
     local info = S.status or (type(d.footer) == "string" and d.footer ~= "" and d.footer or nil)
     return {
         title = tostring(d.title or d.id or ""), hint = hint,
         subtitle = type(d.subtitle) == "string" and d.subtitle ~= "" and d.subtitle or nil,
         info = info, infoColor = S.status and CONFIG.ERROR_COLOR or CONFIG.INFO_COLOR,
-        help = #rows == 0 and "(vazio)    Esc/F12: fechar" or CONFIG.PANEL_FOOTER,
+        help = #rows == 0 and T("(vazio)    Esc/F12: fechar", "(empty)    Esc/F12: close") or CONFIG.PANEL_FOOTER,
         items = items, sel = p.sel, top = p.top, visible = visible,
     }
 end
@@ -800,10 +827,10 @@ local function change(row, dir)
     if not ok then
         -- Detalhe técnico vai para o log; na tela só a mensagem curta de jogo.
         log("ERRO ao aplicar " .. tostring(row.key) .. ": " .. tostring(saved))
-        S.status = "Não foi possível aplicar."
+        S.status = T("Não foi possível aplicar.", "Couldn't apply.")
     elseif saved == false then
         log("config.ini não gravado para " .. tostring(row.key) .. " (aplicado em memória)")
-        S.status = "Aplicado."
+        S.status = T("Aplicado.", "Applied.")
     else
         S.status = nil
     end
@@ -849,7 +876,7 @@ local function panelKey(name)
             local ok, err = pcall(p.def.onSelect, row, p.sel)
             if not ok then
                 log("ERRO no onSelect do painel " .. tostring(p.def.id) .. ": " .. tostring(err))
-                if S.panel == p then S.status = "Não foi possível completar." end
+                if S.panel == p then S.status = T("Não foi possível completar.", "Couldn't complete.") end
             end
         end
         -- o callback pode ter fechado, trocado ou atualizado o painel

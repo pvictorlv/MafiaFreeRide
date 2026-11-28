@@ -33,6 +33,31 @@ local STATE_VERSION = 1
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local function log(msg)
     print(TAG .. tostring(msg) .. "\n")
 end
@@ -806,17 +831,17 @@ do
         S.menuRegistered = true
         bus.registerModule({
             id = MODULE_ID,
-            name = "Vozes e gritos",
+            name = T("Vozes e gritos", "Voices and screams"),
             isEnabled = function() return S.enabled == true end,
             setEnabled = setEnabled,
             options = {
                 {
-                    id = "reactions", name = "Reações (dor/grito/morte)", kind = "bool",
+                    id = "reactions", name = T("Reações (dor/grito/morte)", "Reactions (pain/scream/death)"), kind = "bool",
                     get = function() return CONFIG.Reactions == true end,
                     set = function(v) CONFIG.Reactions = v == true end,
                 },
                 {
-                    id = "murmur", name = "Murmúrio de mercado", kind = "bool",
+                    id = "murmur", name = T("Murmúrio de mercado", "Market murmur"), kind = "bool",
                     get = function() return CONFIG.Murmur == true end,
                     set = function(v) CONFIG.Murmur = v == true end,
                 },

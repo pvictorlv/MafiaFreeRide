@@ -41,6 +41,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local MOD = "[MafiaAllies] "
 
 ---------------------------------------------------------------------------
@@ -1391,7 +1416,7 @@ local function displayNameOf(ch)
         local s = cn:gsub("^BP_", ""):gsub("_C$", ""):gsub("_", " ")
         return s
     end
-    return nameOf(ch) or "Aliado"
+    return nameOf(ch) or T("Aliado", "Ally")
 end
 
 local function usedGangNames()
@@ -1415,7 +1440,7 @@ end
 
 -- "Bruno (Mafioso)" para toast/label; o nome puro vai para Status().names e eventos.
 local function memberLabel(rec)
-    local nm = rec.displayName or rec.charName or "Aliado"
+    local nm = rec.displayName or rec.charName or T("Aliado", "Ally")
     if rec.role and rec.role ~= "" then return nm .. " (" .. rec.role .. ")" end
     return nm
 end
@@ -2211,7 +2236,7 @@ end
 ---------------------------------------------------------------------------
 local function announceDismiss(rec, kind)
     local nm = rec.displayName or rec.charName or "Aliado"
-    toast(memberLabel(rec) .. " saiu da gangue", "info")
+    toast(string.format(T("%s saiu da gangue", "%s left the gang"), memberLabel(rec)), "info")
     emit("ally_dismissed", { name = nm })
     S.stats.dismissed = (S.stats.dismissed or 0) + 1
     log("aliado dispensado: " .. tostring(nm))
@@ -2321,7 +2346,7 @@ end
 local function handleDeath(rec)
     local nm = rec.displayName or rec.charName or "Aliado"
     S.stats.died = (S.stats.died or 0) + 1
-    toast("Seu homem caiu", "warn")
+    toast(T("Seu homem caiu", "Your man is down"), "warn")
     emit("ally_died", { name = nm })
     log("aliado morreu: " .. tostring(nm))
 end
@@ -2398,7 +2423,7 @@ local function hudEnsure()
             ts:SetAutoSize(true)
             ts:SetPosition(CONFIG.HudTitlePos)
         end
-        pcall(function() title:SetText(FText("GANGUE 0/" .. CONFIG.MaxGang)) end)
+        pcall(function() title:SetText(FText(string.format(T("GANGUE 0/%d", "GANG 0/%d"), CONFIG.MaxGang))) end)
         nw.title = title
 
         for i = 1, CONFIG.MaxGang do
@@ -2410,7 +2435,7 @@ local function hudEnsure()
                 slot:SetAutoSize(true)
                 slot:SetPosition({ X = -2000, Y = -2000 })
             end
-            pcall(function() tb:SetText(FText("ALIADO " .. i)) end)
+            pcall(function() tb:SetText(FText(T("ALIADO ", "ALLY ") .. i)) end)
             pcall(function() tb:SetVisibility(CONFIG.HudMarkerHidden) end)
             nw.markers[i] = { text = tb, slot = slot }
         end
@@ -2513,7 +2538,7 @@ local function hudUpdate(ctx)
                     pcall(function() mk.slot:SetPosition({ X = sx, Y = sy }) end)
                 end
                 if valid(mk.text) then
-                    pcall(function() mk.text:SetText(FText("ALIADO " .. i)) end)
+                    pcall(function() mk.text:SetText(FText(T("ALIADO ", "ALLY ") .. i)) end)
                     pcall(function() mk.text:SetVisibility(CONFIG.HudMarkerVisible) end)
                 end
             elseif valid(mk.text) then
@@ -2523,7 +2548,7 @@ local function hudUpdate(ctx)
     end
 
     if valid(h.title) then
-        local text = string.format("GANGUE %d/%d", gangSize(), CONFIG.MaxGang)
+        local text = string.format(T("GANGUE %d/%d", "GANG %d/%d"), gangSize(), CONFIG.MaxGang)
         if #names > 0 then text = text .. " · " .. table.concat(names, ", ") end
         pcall(function() h.title:SetText(FText(text)) end)
     end
@@ -4318,10 +4343,17 @@ local function setMissions(v)
     CONFIG.ActiveInMissions = v == true
 end
 
+-- Texto exibido da postura; o id ("defensiva"/"agressiva") é o valor gravado no config.ini.
+local function stanceLabel(v)
+    if v == "defensiva" then return T("defensiva", "defensive") end
+    if v == "agressiva" then return T("agressiva", "aggressive") end
+    return tostring(v)
+end
+
 local function setStance(v)
     if v ~= "defensiva" and v ~= "agressiva" then return false end
     CONFIG.Stance = v
-    toast("Gangue: " .. v, "info")
+    toast(string.format(T("Gangue: %s", "Gang: %s"), stanceLabel(v)), "info")
     return true
 end
 
@@ -4454,7 +4486,8 @@ local function recruitExisting(a)
     setupMember(rec)
     local nm = rec.displayName
     local n = gangSize()
-    toast(memberLabel(rec) .. " entrou na gangue (" .. n .. "/" .. CONFIG.MaxGang .. ")", "success")
+    toast(string.format(T("%s entrou na gangue (%d/%d)", "%s joined the gang (%d/%d)"),
+        memberLabel(rec), n, CONFIG.MaxGang), "success")
     emit("ally_recruited", { name = nm })
     S.stats.recruited = (S.stats.recruited or 0) + 1
     log("recrutado (módulo): " .. tostring(nm))
@@ -4481,7 +4514,8 @@ local function recruitWorld(a)
     setupMember(rec)
     local nm = rec.displayName
     local n = gangSize()
-    toast(memberLabel(rec) .. " entrou na gangue (" .. n .. "/" .. CONFIG.MaxGang .. ")", "success")
+    toast(string.format(T("%s entrou na gangue (%d/%d)", "%s joined the gang (%d/%d)"),
+        memberLabel(rec), n, CONFIG.MaxGang), "success")
     emit("ally_recruited", { name = nm })
     S.stats.recruited = (S.stats.recruited or 0) + 1
     log("recrutado (mundo): " .. tostring(nm))
@@ -4499,13 +4533,13 @@ local function CallGang()
     if not playerAlive(ctx.player) then return false, "jogador morto" end
     local missing = CONFIG.MaxGang - gangSize()
     if missing <= 0 then
-        toast("Gangue completa (" .. CONFIG.MaxGang .. "/" .. CONFIG.MaxGang .. ")")
+        toast(string.format(T("Gangue completa (%d/%d)", "Gang is full (%d/%d)"), CONFIG.MaxGang, CONFIG.MaxGang))
         return false, "cheia"
     end
     if (S.callPending or 0) <= 0 then S.nextCallAt = 0 end
     S.callPending = math.max(S.callPending or 0, missing)
     S.callFail = 0
-    toast("Gangue a caminho", "info")
+    toast(T("Gangue a caminho", "Gang on the way"), "info")
     emit("gang_called", { count = missing })
     log("gangue chamada: " .. missing .. " membro(s)")
     return true, missing
@@ -4523,7 +4557,7 @@ local function recruitKey()
     if not modeAllowed() then return false end
     if #S.gang > 0 then pcall(refreshLive) end
     if gangSize() >= CONFIG.MaxGang then
-        toast("Gangue completa (" .. CONFIG.MaxGang .. "/" .. CONFIG.MaxGang .. ")")
+        toast(string.format(T("Gangue completa (%d/%d)", "Gang is full (%d/%d)"), CONFIG.MaxGang, CONFIG.MaxGang))
         return false
     end
     local a = moduleCharNearby(ctx)
@@ -4532,7 +4566,8 @@ local function recruitKey()
         local w = worldCandidateNearby(ctx)
         if w and recruitWorld(w) then return true end
     end
-    toast("Ninguém para recrutar aqui: chegue perto de um mafioso e aperte R", "info")
+    toast(T("Ninguém para recrutar aqui: chegue perto de um mafioso e aperte R",
+        "No one to recruit here: get close to a mafioso and press R"), "info")
     return false
 end
 
@@ -4553,7 +4588,7 @@ local function dismissKey()
         dismissMember(aimed, ctx, t)
         return true
     end
-    toast("Mire num aliado para dispensar (X)", "info")
+    toast(T("Mire num aliado para dispensar (X)", "Aim at an ally to dismiss them (X)"), "info")
     return false
 end
 
@@ -4572,14 +4607,15 @@ local function RegroupGang()
     if not playerAlive(ctx.player) then return false, "jogador morto" end
     if #S.gang > 0 then pcall(refreshLive) end
     if gangSize() <= 0 then
-        toast("Gangue vazia: chegue perto de um mafioso e aperte R", "info")
+        toast(T("Gangue vazia: chegue perto de um mafioso e aperte R",
+            "Gang is empty: get close to a mafioso and press R"), "info")
         return false, "vazia"
     end
     local pv = S.playerVehicle
     if pv and alive(pv) then
         local sp = vehicleSpeed(pv)
         if not (sp and sp < CONFIG.VehicleMaxSpeed) then
-            toast("Pare o carro para reunir a gangue", "info")
+            toast(T("Pare o carro para reunir a gangue", "Stop the car to regroup the gang"), "info")
             return false, "carro andando"
         end
     else
@@ -4611,16 +4647,17 @@ local function RegroupGang()
         end
     end
     if moved > 0 then
-        toast("Gangue reunida (" .. moved .. ")", "success")
+        toast(string.format(T("Gangue reunida (%d)", "Gang regrouped (%d)"), moved), "success")
         log("H: " .. moved .. " aliado(s) reunido(s) atrás do jogador")
         emit("gang_called", { count = moved })
         return true, moved
     end
     if near > 0 then
-        toast("A gangue já está por perto", "info")
+        toast(T("A gangue já está por perto", "The gang is already nearby"), "info")
         return false, "perto"
     end
-    toast("Não deu para reunir agora (sem lugar livre atrás de você)", "info")
+    toast(T("Não deu para reunir agora (sem lugar livre atrás de você)",
+        "Can't regroup now (no free spot behind you)"), "info")
     return false, "sem ponto"
 end
 
@@ -4762,42 +4799,42 @@ do
         end
         bus.registerModule({
             id = CONFIG.ModuleId,
-            name = "Aliados (gangue)",
+            name = T("Aliados (gangue)", "Allies (gang)"),
             isEnabled = function() return S.enabled == true end,
             setEnabled = setEnabled,
             options = {
                 {
-                    id = "missions", name = "Em missões", kind = "bool",
+                    id = "missions", name = T("Em missões", "During missions"), kind = "bool",
                     get = function() return CONFIG.ActiveInMissions == true end,
                     set = function(v) setMissions(v == true) end,
                 },
                 {
-                    id = "stance", name = "Postura", kind = "choice",
+                    id = "stance", name = T("Postura", "Stance"), kind = "choice",
                     values = { "defensiva", "agressiva" },
-                    labels = { defensiva = "defensiva", agressiva = "agressiva" },
+                    labels = { defensiva = stanceLabel("defensiva"), agressiva = stanceLabel("agressiva") },
                     get = function() return CONFIG.Stance end,
                     set = function(v) setStance(v) end,
                 },
-                boolOpt("auto_defend", "Defender o jogador",
+                boolOpt("auto_defend", T("Defender o jogador", "Defend the player"),
                     function() return CONFIG.AutoDefend end, setAutoDefend),
-                boolOpt("native_defend", "Defesa dos NPCs nativos",
+                boolOpt("native_defend", T("Defesa dos NPCs nativos", "Native NPC defense"),
                     function() return CONFIG.NativeDefend end, setNativeDefend),
-                boolOpt("vehicle", "Entrar no carro do jogador",
+                boolOpt("vehicle", T("Entrar no carro do jogador", "Ride in the player's car"),
                     function() return CONFIG.Vehicle end, setVehicle),
-                boolOpt("escort_car", "Carro de escolta",
+                boolOpt("escort_car", T("Carro de escolta", "Escort car"),
                     function() return CONFIG.EscortCar end, setEscortCar),
-                boolOpt("toughness", "Aliados resistentes",
+                boolOpt("toughness", T("Aliados resistentes", "Tougher allies"),
                     function() return CONFIG.Toughness end,
                     function(v) CONFIG.Toughness = v == true end),
-                boolOpt("catch_up", "Alcançar o jogador (teleporte)",
+                boolOpt("catch_up", T("Alcançar o jogador (teleporte)", "Catch up to the player (teleport)"),
                     function() return CONFIG.CatchUp end, setCatchUp),
-                boolOpt("world_recruit", "Recrutar NPCs do mundo",
+                boolOpt("world_recruit", T("Recrutar NPCs do mundo", "Recruit world NPCs"),
                     function() return CONFIG.WorldRecruit end, setWorldRecruit),
-                boolOpt("hud", "Indicador da gangue (HUD)",
+                boolOpt("hud", T("Indicador da gangue (HUD)", "Gang indicator (HUD)"),
                     function() return CONFIG.Hud end, setHud),
-                boolOpt("force_faction", "Forçar facção dos aliados nativos",
+                boolOpt("force_faction", T("Forçar facção dos aliados nativos", "Force native allies' faction"),
                     function() return CONFIG.ForceNativeFaction end, setForceFaction),
-                boolOpt("logs", "Logs de depuração",
+                boolOpt("logs", T("Logs de depuração", "Debug logs"),
                     function() return CONFIG.Logs end, setLogs),
             },
         })

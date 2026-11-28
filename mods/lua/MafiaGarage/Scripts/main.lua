@@ -29,9 +29,34 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     MODULE_ID = "garage",
-    NAME = "Garagem e carros do jogador",
+    NAME = T("Garagem e carros do jogador", "Garage and player cars"),
     START_ENABLED = true,
     TICK_MS = 1000,
     MISSIONS = false,              -- desligado em missões/jobs por padrão
@@ -45,7 +70,7 @@ local CONFIG = {
     -- Pontos de garagem. pos = onde o jogador fica (E abre o painel); spawn = onde o carro nasce.
     GARAGES = {
         {
-            id = "san_celeste", name = "Garagem de San Celeste",
+            id = "san_celeste", name = T("Garagem de San Celeste", "San Celeste Garage"),
             -- pos: o ponto de início do Free Ride (praça); spawn: a estrada que passa 22 m abaixo,
             -- num ponto amostrado do LivingWorldSpline (sentido -125°). Ver notes/garage.md.
             pos = { X = -3989, Y = -55530, Z = 15910 },
@@ -268,6 +293,9 @@ local FRIENDLY = {
     garzatumulto = "Garza Tumulto", shubertsixtaxi = "Shubert Six (táxi)", winecart = "Carroça",
     offroad = "Offroad",
 }
+-- Nomes que mudam com o idioma. O rec.name salvo fica em português (é dado); o painel
+-- traduz na exibição com displayName().
+local FRIENDLY_EN = { shubertsixtaxi = "Shubert Six (taxi)", winecart = "Wine Cart" }
 
 -- "/Game/Nero/Vehicles/BoltModel1/BP_BoltModel1.BP_BoltModel1_C" -> "BoltModel1"
 local function modelKey(classPath)
@@ -285,15 +313,25 @@ local function spawnerPathFor(classPath)
     return string.format("/Game/Nero/Core/Spawners/Vehicles/BP_Spawner_Vehicle_%s.BP_Spawner_Vehicle_%s_C", name, name)
 end
 
-local function friendlyName(classPath)
+local function friendlyName(classPath, translated)
     local key = modelKey(classPath)
     local base = key:match("^([^_]+)") or key
     local f = FRIENDLY[base:lower()]
     if f then
+        if translated then f = T(f, FRIENDLY_EN[base:lower()] or f) end
         local suffix = key:sub(#base + 1):gsub("_", " ")
         return f .. suffix
     end
     return (key:gsub("_", " "):gsub("(%l)(%u)", "%1 %2"))
+end
+
+--- Nome do carro no idioma atual do jogo (o rec.name salvo fica em português).
+---@param rec table|nil registro da garagem
+---@return string
+local function displayName(rec)
+    if type(rec) ~= "table" then return T("carro", "car") end
+    if type(rec.model) == "string" then return friendlyName(rec.model, true) end
+    return rec.name or T("carro", "car")
 end
 
 ---------------------------------------------------------------------------
@@ -1276,6 +1314,46 @@ end
 ---------------------------------------------------------------------------
 local function pct(x) return x and string.format("%d%%", math.floor(x * 100 + 0.5)) or "?" end
 
+-- Os erros da API ficam em português (vão para o log e para outros mods); o painel traduz
+-- na exibição com errText().
+local ERR_EN = {
+    ["garagem desligada"] = "garage is off",
+    ["veículo inválido"] = "invalid vehicle",
+    ["o jogador não está numa garagem"] = "you are not at a garage",
+    ["o carro não está na garagem"] = "the car is not at the garage",
+    ["saia do carro primeiro"] = "get out of the car first",
+    ["há alguém no carro"] = "someone is in the car",
+    ["carcaça não pode ser guardada"] = "a wreck cannot be stored",
+    ["registro perdido"] = "record lost",
+    ["a saída da garagem está ocupada"] = "the garage exit is blocked",
+    ["registro sem modelo"] = "record has no model",
+    ["posição inválida"] = "invalid position",
+    ["sem mundo"] = "no world loaded",
+    ["spawner não criado"] = "spawner not created",
+    ["SpawnActor falhou"] = "SpawnActor failed",
+}
+
+--- Texto de um erro da API no idioma atual do jogo.
+---@param err any erro devolvido por store/retrieve (em português)
+---@return string
+local function errText(err)
+    err = tostring(err)
+    local en = ERR_EN[err]
+    if not en then
+        local n = err:match("^garagem cheia %((%d+)%)$")
+        if n then en = "garage full (" .. n .. ")" end
+    end
+    if not en then
+        local rest = err:match("^não está na garagem: (.*)$")
+        if rest then en = "not in the garage: " .. rest end
+    end
+    if not en then
+        local rest = err:match("^classe do veículo não carregou: (.*)$")
+        if rest then en = "vehicle class did not load: " .. rest end
+    end
+    return T(err, en or err)
+end
+
 local function panelRows()
     local rows = {}
     local set = vehicleSet()
@@ -1294,37 +1372,54 @@ local function panelRows()
         local vp = loc(v)
         if g and vp and dist(vp, g.pos) <= CONFIG.STORE_RADIUS then
             local rec = describe(v)
-            rows[#rows + 1] = { label = "Guardar: " .. (rec and rec.name or "carro"),
+            rows[#rows + 1] = { label = string.format(T("Guardar: %s", "Store: %s"), displayName(rec)),
                 right = string.format("%d/%d", #d.garage, CONFIG.CAPACITY), enabled = #d.garage < CONFIG.CAPACITY,
                 data = { action = "store", ref = refOf(v) } }
         end
     end
     for _, r in ipairs(d.garage) do
-        rows[#rows + 1] = { label = "Retirar: " .. (r.name or r.model),
-            right = string.format("motor %s  tanque %s%s", pct(r.engineHealth), pct(r.fuel), r.impounded and "  (rebocado)" or ""),
+        rows[#rows + 1] = { label = string.format(T("Retirar: %s", "Retrieve: %s"), displayName(r)),
+            right = string.format(T("motor %s  tanque %s%s", "engine %s  fuel %s%s"), pct(r.engineHealth), pct(r.fuel),
+                r.impounded and T("  (rebocado)", "  (impounded)") or ""),
             enabled = true, data = { action = "retrieve", id = r.id } }
     end
-    if #rows == 0 then rows[1] = { label = "Garagem vazia", right = "", enabled = false, data = { action = "none" } } end
+    if #rows == 0 then rows[1] = { label = T("Garagem vazia", "Garage empty"), right = "", enabled = false, data = { action = "none" } } end
     return rows, g
 end
 
 local function panelSelect(row)
     local data = type(row) == "table" and (row.data or row) or nil
     if type(data) ~= "table" then return end
-    local msg
+    -- logMsg fica em português (log); msg é o rodapé no idioma do jogo.
+    local msg, logMsg, retrieving = nil, nil, false
     if data.action == "store" then
         local v = lookup(vehicleSet(), data.ref)
-        if not v then msg = "o carro não está mais aqui"
-        else local id, err = store(v); msg = id and "Guardado" or ("Não deu: " .. tostring(err)) end
+        if not v then
+            logMsg, msg = "o carro não está mais aqui", T("o carro não está mais aqui", "the car is no longer here")
+        else
+            local id, err = store(v)
+            if id then
+                logMsg, msg = "Guardado", T("Guardado", "Stored")
+            else
+                logMsg = "Não deu: " .. tostring(err)
+                msg = string.format(T("Não deu: %s", "Failed: %s"), errText(err))
+            end
+        end
     elseif data.action == "retrieve" then
         local t, err = retrieve(data.id)
-        msg = t and "Retirando..." or ("Não deu: " .. tostring(err))
+        if t then
+            retrieving = true
+            logMsg, msg = "Retirando...", T("Retirando...", "Retrieving...")
+        else
+            logMsg = "Não deu: " .. tostring(err)
+            msg = string.format(T("Não deu: %s", "Failed: %s"), errText(err))
+        end
     end
-    if msg then log("painel: " .. msg) end
+    if logMsg then log("painel: " .. logMsg) end
     S.panelStatus = msg
     local menu = rawget(_G, "MafiaMenu")
     if type(menu) == "table" and S.panel then
-        if data.action == "retrieve" and msg == "Retirando..." and type(menu.ClosePanel) == "function" then
+        if retrieving and type(menu.ClosePanel) == "function" then
             pcall(menu.ClosePanel)
         elseif type(menu.UpdatePanel) == "function" then
             local rows, g = panelRows()
@@ -1343,7 +1438,7 @@ local function openPanel()
     if type(menu) == "table" and type(menu.OpenPanel) == "function" then
         local ok, opened, why = pcall(menu.OpenPanel, {
             id = "garage", title = title,
-            subtitle = "Enter: guardar ou retirar    Esc: fechar",
+            subtitle = T("Enter: guardar ou retirar    Esc: fechar", "Enter: store or retrieve    Esc: close"),
             rows = rows,
             onSelect = function(row) try("painel", panelSelect, row) end,
             onClose = function() S.panel = nil end,
@@ -1725,11 +1820,11 @@ local function register()
         isEnabled = function() return S.enabled == true end,
         setEnabled = setEnabled,
         options = {
-            choice("world_limit", "Carros seus na rua (limite)", "WORLD_LIMIT", CONFIG.WORLD_LIMIT_VALUES),
-            choice("capacity", "Vagas na garagem", "CAPACITY", CONFIG.CAPACITY_VALUES),
-            { id = "own_on_drive", name = "Carro dirigido vira seu", kind = "bool",
+            choice("world_limit", T("Carros seus na rua (limite)", "Your cars on the street (limit)"), "WORLD_LIMIT", CONFIG.WORLD_LIMIT_VALUES),
+            choice("capacity", T("Vagas na garagem", "Garage slots"), "CAPACITY", CONFIG.CAPACITY_VALUES),
+            { id = "own_on_drive", name = T("Carro dirigido vira seu", "Driven car becomes yours"), kind = "bool",
                 get = function() return CONFIG.OWN_ON_DRIVE end, set = function(v) CONFIG.OWN_ON_DRIVE = v == true end },
-            { id = "missions", name = "Também nas missões", kind = "bool",
+            { id = "missions", name = T("Também nas missões", "Also during missions"), kind = "bool",
                 get = function() return CONFIG.MISSIONS end, set = function(v) CONFIG.MISSIONS = v == true end },
         },
     })

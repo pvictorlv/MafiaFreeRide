@@ -19,6 +19,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     MODULE_ID = "interiors",
     TICK_MS = 3000,
@@ -69,12 +94,13 @@ local CONFIG = {
 -- doors  = área cujas portas BP_Door_C são liberadas (centro e raio em cm, plano XY)
 -- doorClass = prefixos do nome da classe das portas do prédio (sem maiúsculas/minúsculas); só
 --          essas têm a posição lida (dumps/interior_door_cells.txt)
+-- name/nameEn = nome no menu F12 (name também nos logs, sempre em português)
 -- lights = nomes de BP_LocationState_Lights_C (sempre carregados) que acendem o interior
 -- As receitas copiam os estados do próprio jogo: os data assets BPDA_<Local>_<Estado> listam as
 -- camadas de cada estado (dumps/interior_location_states_bpda.txt). 'verified' = testado ao vivo.
 local INTERIORS = {
     {
-        id = "town_hall", name = "Prefeitura (San Celeste)", verified = true,
+        id = "town_hall", name = "Prefeitura (San Celeste)", nameEn = "Town Hall (San Celeste)", verified = true,
         -- BPDA_SanCeleste_TownHall_Locked -> _Unlocked. As luzes de dentro só existem nas camadas
         -- da missão e do desafio stealth (FreeRide_Stealth_Townhall, com guardas): sem luz aqui.
         off = { "State0_SC_TownHall_Interior_Locked", "State_SC_TownHall_Exterior_Locked" },
@@ -85,7 +111,7 @@ local INTERIORS = {
         doorClass = { "BP_Door_TownHall" },
     },
     {
-        id = "galante_bar", name = "Bar do Galante", verified = true,
+        id = "galante_bar", name = "Bar do Galante", nameEn = "Galante Bar", verified = true,
         -- BPDA_GalanteBar_Explore -> camadas do BPDA_GalanteBar_CH11 sem a de capítulo.
         off = { "State_GalanteBar_Locked" },
         on = { "State_GalanteBar_BASE_RDL", "State_GalanteBar_Interior" },
@@ -95,7 +121,7 @@ local INTERIORS = {
         lights = { "BP_LocationState_Lights_C_UAID_FC5CEE443C66386302_1788178901" },
     },
     {
-        id = "lodge", name = "Pavilhão de caça (Lodge)",
+        id = "lodge", name = "Pavilhão de caça (Lodge)", nameEn = "Hunting Lodge",
         -- BPDA_Lodge_Locked -> BPDA_Lodge_Freeride_Stealth sem State_Lodge_StealthChallenge.
         off = { "State_Lodge_GateClosed" },
         on = { "State_Lodge_GateOpened", "State_Lodge_Interior_BASE_RDL", "State_Lodge_Lighting_Interior",
@@ -105,14 +131,14 @@ local INTERIORS = {
         doorClass = { "BP_Door_Lodge" },
     },
     {
-        id = "anchillini_villa", name = "Villa Anchillini",
+        id = "anchillini_villa", name = "Villa Anchillini", nameEn = "Villa Anchillini",
         off = { "State_AnchilliniVilla_Locked" },              -- BPDA_AnchiliniVilla_Locked -> _Unlocked
         on = { "State_AnchilliniVilla_BASE_RDL", "State_AnchilliniVilla_Lights" },
         doors = { X = -17301, Y = 76835, radius = 7000 },      -- centro medido das 4 portas (2026-11-27)
         doorClass = { "BP_Door_Villa" },
     },
     {
-        id = "brothel", name = "Bordel (San Celeste)",
+        id = "brothel", name = "Bordel (San Celeste)", nameEn = "Brothel (San Celeste)",
         -- BPDA_SanCeleste_Brothel_Unlocked sem State_Brothel_CH07 (decoração do capítulo 7).
         off = { "State_Brothel_Locked" },
         on = { "State_Brothel_Interior_BASE_RDL" },
@@ -120,7 +146,7 @@ local INTERIORS = {
         doorClass = { "BP_Door_Brothel" },
     },
     {
-        id = "citrus_farm", name = "Fazenda de cítricos",
+        id = "citrus_farm", name = "Fazenda de cítricos", nameEn = "Citrus Farm",
         -- BPDA_CitrusFarm_FreeRide (FreeRide + Locked) -> _Unlocked (BASE_RDL + Main). A camada
         -- FreeRide fica como está (conteúdo do Free Ride); só a trava sai.
         off = { "State_CitrusFarm_Locked" },
@@ -129,21 +155,21 @@ local INTERIORS = {
         doorClass = { "BP_Door_CitrusFarm" },
     },
     {
-        id = "tonnara", name = "Tonnara",
+        id = "tonnara", name = "Tonnara", nameEn = "Tonnara",
         off = { "State_Tonnara_Blocked" },                     -- BPDA_Tonnara_Blocked -> _CH08
         on = { "State_Tonnara_Unlocked_BASE_RDL" },
         doors = { X = -154315, Y = 53075, radius = 8000 },     -- centro medido das 5 portas (2026-11-27)
         doorClass = { "BP_Door_Tonnara" },
     },
     {
-        id = "tannery", name = "Curtume (Fiumansa)",
+        id = "tannery", name = "Curtume (Fiumansa)", nameEn = "Tannery (Fiumansa)",
         -- O Free Ride já usa UnlockedCh08PreChase (BASE_RDL ativa): só as portas.
         off = {}, on = {},
         doors = { X = -72400, Y = -854, radius = 9000 },       -- centro medido das 8 portas (2026-11-27)
         doorClass = { "BP_Door_Tannery" },
     },
     {
-        id = "strike_factory", name = "Fábrica da greve",
+        id = "strike_factory", name = "Fábrica da greve", nameEn = "Strike Factory",
         -- O Free Ride já usa Factory_Restored (Unlocked_BASE_RDL ativa): só as portas.
         off = {}, on = {},
         doors = { X = -177866, Y = -49240, radius = 8000 },    -- centro medido das 13 portas (2026-11-27)
@@ -856,14 +882,14 @@ do
         local options = {}
         for _, def in ipairs(INTERIORS) do
             options[#options + 1] = {
-                id = def.id, name = def.name, kind = "bool",
+                id = def.id, name = T(def.name, def.nameEn or def.name), kind = "bool",
                 get = function() return S.wanted[def.id] == true end,
                 set = function(v) S.wanted[def.id] = v == true end,
             }
         end
         bus.registerModule({
             id = CONFIG.MODULE_ID,
-            name = "Interiores abertos",
+            name = T("Interiores abertos", "Open Interiors"),
             isEnabled = function() return S.enabled end,
             setEnabled = setEnabled,
             options = options,

@@ -24,6 +24,31 @@
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     MODULE_ID = "map_markers",
     ENABLED = true,
@@ -67,18 +92,18 @@ local CONFIG = {
 
     -- Aparência
     SHOP_TITLES = {
-        dealer = "Concessionária Celeste",
-        workshop = "Oficina e posto",
-        fence_pasquali = "Desmanche do Pasquali",   -- id real do MafiaEconomy
-        fence_valley = "Desmanche do vale",
-        fence_port = "Receptador do porto",
+        dealer = T("Concessionária Celeste", "Celeste Dealership"),
+        workshop = T("Oficina e posto", "Garage and fuel station"),
+        fence_pasquali = T("Desmanche do Pasquali", "Pasquali's Chop Shop"),   -- id real do MafiaEconomy
+        fence_valley = T("Desmanche do vale", "Valley Chop Shop"),
+        fence_port = T("Receptador do porto", "Harbour Fence"),
     },
     SHOP_DESCRIPTIONS = {
-        dealer = "Compre carros",
-        workshop = "Reparo, combustível e pintura",
-        fence_pasquali = "Venda carros roubados; o Fence inspeciona e paga.",
-        fence_valley = "Venda carros roubados",
-        fence_port = "Venda carros roubados",
+        dealer = T("Compre carros", "Buy cars"),
+        workshop = T("Reparo, combustível e pintura", "Repairs, fuel and paint"),
+        fence_pasquali = T("Venda carros roubados; o Fence inspeciona e paga.", "Sell stolen cars; the Fence inspects and pays."),
+        fence_valley = T("Venda carros roubados", "Sell stolen cars"),
+        fence_port = T("Venda carros roubados", "Sell stolen cars"),
     },
 }
 
@@ -597,7 +622,7 @@ local function shopTitle(shop)
     return CONFIG.SHOP_TITLES[shop.id] or shop.name or shop.id
 end
 local function shopDesc(shop)
-    return CONFIG.SHOP_DESCRIPTIONS[shop.id] or shop.desc or "Loja"
+    return CONFIG.SHOP_DESCRIPTIONS[shop.id] or shop.desc or T("Loja", "Shop")
 end
 
 -- Garante os ícones no array (cache ou data model). Não Remove nada do jogo:
@@ -876,11 +901,11 @@ do
     if type(bus) == "table" and type(bus.registerModule) == "function" then
         bus.registerModule({
             id = CONFIG.MODULE_ID,
-            name = "Marcadores no mapa",
+            name = T("Marcadores no mapa", "Map markers"),
             isEnabled = function() return S.enabled == true end,
             setEnabled = setEnabled,
             options = {
-                { id = "markers", name = "Mostrar no mapa nativo", kind = "bool",
+                { id = "markers", name = T("Mostrar no mapa nativo", "Show on the game map"), kind = "bool",
                   get = function() return S.markers == true end,
                   set = function(v) setMarkers(v == true) end },
             },

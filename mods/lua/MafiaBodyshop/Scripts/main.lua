@@ -49,6 +49,31 @@ if type(UEHelpers) ~= "table" then
     return
 end
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 local CONFIG = {
     -- Tecla de interação (a pé). E já é roubo/saque; F12 é o menu; G estava livre.
     OPEN_KEY = Key.G,
@@ -107,7 +132,10 @@ local CONFIG = {
     ENGINE_MULTS = { 1.0, 1.12, 1.25, 1.40 },
     ENGINE_PRICES = { 400, 900, 1600 },
     ENGINE_PRICE_MULT = 1.0,       -- data-driven: [bodyshop] engine_price_mult
-    ENGINE_NAMES = { "Original de fábrica", "Estágio I", "Estágio II", "Estágio III" },
+    ENGINE_NAMES = {
+        T("Original de fábrica", "Factory original"), T("Estágio I", "Stage I"),
+        T("Estágio II", "Stage II"), T("Estágio III", "Stage III"),
+    },
     ENGINE_PROPS = { "PowerMax", "TorqueMax", "TorqueMin" },
 
     -- Confirmação (MafiaUI.Confirm quando disponível): acima deste valor em D.
@@ -128,14 +156,15 @@ local CONFIG = {
 
     -- PLACA: a faixa de LetterId não está confirmada (só 1-2-3-4 foi lido do jogo). Por isso só
     -- presets seguros de letras; a cor é um FLinearColor livre e usa a paleta nativa.
+    -- name é o id estável (valor da linha e do evento); label é o texto mostrado ao jogador.
     PLATE_PRESETS = {
-        { name = "Placa 1-2-3-4", letters = { 1, 2, 3, 4 } },
+        { name = "Placa 1-2-3-4", label = T("Placa 1-2-3-4", "Plate 1-2-3-4"), letters = { 1, 2, 3, 4 } },
     },
     PLATE_COLORS = {
-        { name = "Branca", color = { R = 0.910, G = 0.910, B = 0.910, A = 1 } }, -- Brand_White
-        { name = "Amarela", color = { R = 0.941, G = 0.847, B = 0.349, A = 1 } }, -- Brand_Yellow
-        { name = "Vermelha", color = { R = 0.969, G = 0.314, B = 0.314, A = 1 } }, -- Brand_Red
-        { name = "Preta", color = { R = 0.149, G = 0.149, B = 0.149, A = 1 } },   -- Brand_Black
+        { name = "Branca", label = T("Letras brancas", "White letters"), color = { R = 0.910, G = 0.910, B = 0.910, A = 1 } }, -- Brand_White
+        { name = "Amarela", label = T("Letras amarelas", "Yellow letters"), color = { R = 0.941, G = 0.847, B = 0.349, A = 1 } }, -- Brand_Yellow
+        { name = "Vermelha", label = T("Letras vermelhas", "Red letters"), color = { R = 0.969, G = 0.314, B = 0.314, A = 1 } }, -- Brand_Red
+        { name = "Preta", label = T("Letras pretas", "Black letters"), color = { R = 0.149, G = 0.149, B = 0.149, A = 1 } },   -- Brand_Black
     },
 
     -- RODAS: nomes de componentes vistos nos dumps (BP_CelesteMark2_b: WheelMeshFL/FR/BL/BR;
@@ -159,14 +188,19 @@ local CONFIG = {
     LABEL_WIDTH = 330,
     PRICE_WIDTH = 100,
     SWATCH = 20,
-    TITLE = "CARROÇARIA",
-    FOOTER = "Cima/baixo escolher   ·   esq./dir. aba   ·   Enter aplicar   ·   Esc fechar",
+    TITLE = T("CARROÇARIA", "BODY SHOP"),
+    FOOTER = T("Cima/baixo escolher   ·   esq./dir. aba   ·   Enter aplicar   ·   Esc fechar",
+        "Up/down select   ·   left/right tab   ·   Enter apply   ·   Esc close"),
     TAB_HINTS = {
-        engine = "Vale nesta sessão. Para guardar o estágio, salve o carro em CARROS SALVOS.",
-        plate = "A placa é aplicada na hora; as cores são da paleta do jogo.",
-        roof = "A capota abre e fecha no próprio carro.",
-        saved = "Aplicar usa o estado pago. Salvar guarda pintura, placa, capota e motor.",
-        wheels = "Rodas validadas no teste ao vivo; restaurar volta às de série.",
+        engine = T("Vale nesta sessão. Para guardar o estágio, salve o carro em CARROS SALVOS.",
+            "Lasts this session. To keep the stage, save the car under SAVED CARS."),
+        plate = T("A placa é aplicada na hora; as cores são da paleta do jogo.",
+            "The plate is applied at once; the colors come from the game's palette."),
+        roof = T("A capota abre e fecha no próprio carro.", "The roof opens and closes on the car itself."),
+        saved = T("Aplicar usa o estado pago. Salvar guarda pintura, placa, capota e motor.",
+            "Apply uses the paid state. Save keeps paint, plate, roof and engine."),
+        wheels = T("Rodas validadas no teste ao vivo; restaurar volta às de série.",
+            "Wheels validated in the live test; restoring goes back to stock."),
     },
 
     SPAWN_DISTANCE_M = 8.0,        -- distância à frente do jogador para trazer um carro salvo
@@ -1368,7 +1402,7 @@ local function showPrompt(shop, v)
     S.promptVehicle = { obj = v, addr = addrOf(v), name = nameOf(v) }
     local nowS = os.time()
     if not S.promptShown then
-        local okP, shown = pcall(ui.Prompt, "Oficina", CONFIG.PROMPT_KEY)
+        local okP, shown = pcall(ui.Prompt, T("Oficina", "Body shop"), CONFIG.PROMPT_KEY)
         if not (okP and shown) then
             if not S.promptNoUi then
                 S.promptNoUi = true
@@ -1381,7 +1415,7 @@ local function showPrompt(shop, v)
     elseif not S.promptAt or nowS - S.promptAt >= 2 then
         -- O MafiaUI reconstrói o widget na troca de mundo; reemite de 2 em 2 s enquanto mostrado.
         S.promptAt = nowS
-        local okP, shown = pcall(ui.Prompt, "Oficina", CONFIG.PROMPT_KEY)
+        local okP, shown = pcall(ui.Prompt, T("Oficina", "Body shop"), CONFIG.PROMPT_KEY)
         if not (okP and shown) then S.promptShown = false end
     end
     return true
@@ -2023,16 +2057,22 @@ end
 local function finishSpawned(rec, v, ticket)
     if not valid(v) then
         ticket.failed = true
-        if S.open then S.status, S.statusErr = "Não foi possível trazer o carro.", true; render() end
+        if S.open then S.status, S.statusErr = T("Não foi possível trazer o carro.", "Could not bring out the car."), true; render() end
         return false
     end
     local ok, why = applyRecordToVehicle(v, rec, nil, true)
     if not ok then
         log("carro trazido, mas estado não aplicou: " .. tostring(why))
-        if S.open then S.status, S.statusErr = "Carro trazido; estado não aplicou.", true; render() end
+        if S.open then
+            S.status, S.statusErr = T("Carro trazido; estado não aplicou.", "Car brought out; its setup did not apply."), true
+            render()
+        end
     else
         log("carro trazido: " .. rec.name)
-        if S.open then S.status, S.statusErr = "Trazido: " .. rec.name .. ".", false; render() end
+        if S.open then
+            S.status, S.statusErr = string.format(T("Trazido: %s.", "Brought out: %s."), rec.name), false
+            render()
+        end
     end
     ticket.vehicle = v
     ticket.done = true
@@ -2200,18 +2240,19 @@ local function paintRows(v)
     local rows = {}
     for _, n in ipairs(rowNames(v, "VehicleExteriorColorsTable")) do
         rows[#rows + 1] = {
-            kind = "exterior", value = n, label = (n == "Default" and "Original de fábrica" or n),
+            kind = "exterior", value = n, label = (n == "Default" and T("Original de fábrica", "Factory original") or n),
             price = CONFIG.PRICES.exterior, swatch = colorOf(n),
         }
     end
     for _, n in ipairs(rowNames(v, "VehicleLiveryTable")) do
         rows[#rows + 1] = {
             kind = "livery", value = n,
-            label = (n == "Default" and "Pintura especial: nenhuma" or ("Pintura especial · " .. n)),
+            label = (n == "Default" and T("Pintura especial: nenhuma", "Livery: none")
+                or string.format(T("Pintura especial · %s", "Livery · %s"), n)),
             price = CONFIG.PRICES.livery, swatch = { R = 0.32, G = 0.28, B = 0.20, A = 1 },
         }
     end
-    if #rows == 0 then rows[1] = { kind = "none", value = "", label = "Este modelo não tem pintura.", price = 0 } end
+    if #rows == 0 then rows[1] = { kind = "none", value = "", label = T("Este modelo não tem pintura.", "This model has no paint options."), price = 0 } end
     return rows
 end
 
@@ -2219,24 +2260,24 @@ local function interiorRows(v)
     local rows = {}
     for _, n in ipairs(rowNames(v, "VehicleInteriorColorsTable")) do
         rows[#rows + 1] = {
-            kind = "interior", value = n, label = (n == "Default" and "Original de fábrica" or n),
+            kind = "interior", value = n, label = (n == "Default" and T("Original de fábrica", "Factory original") or n),
             price = CONFIG.PRICES.interior, swatch = colorOf(n),
         }
     end
-    if #rows == 0 then rows[1] = { kind = "none", value = "", label = "Este modelo não tem interior.", price = 0 } end
+    if #rows == 0 then rows[1] = { kind = "none", value = "", label = T("Este modelo não tem interior.", "This model has no interior options."), price = 0 } end
     return rows
 end
 
 local function engineRows(v)
     local d = driveOf(v)
     if not valid(d) then
-        return { { kind = "none", value = "", label = "Este carro não tem motor ICE.", price = 0 } }
+        return { { kind = "none", value = "", label = T("Este carro não tem motor ICE.", "This car has no combustion engine."), price = 0 } }
     end
     local rows = {}
     for stage = 0, #CONFIG.ENGINE_MULTS - 1 do
         rows[#rows + 1] = {
             kind = "engine", value = stage, stage = stage,
-            label = CONFIG.ENGINE_NAMES[stage + 1] or ("Estágio " .. stage),
+            label = CONFIG.ENGINE_NAMES[stage + 1] or string.format(T("Estágio %d", "Stage %d"), stage),
             price = engineStagePrice(stage),
             swatch = { R = 0.28, G = 0.26, B = 0.24, A = 1 },
         }
@@ -2254,14 +2295,14 @@ local function plateRows(v)
     local curColor = (cur and cur.color) or { R = 1, G = 1, B = 1, A = 1 }
     for _, p in ipairs(CONFIG.PLATE_PRESETS) do
         rows[#rows + 1] = {
-            kind = "plate", value = p.name, letters = p.letters, label = p.name,
+            kind = "plate", value = p.name, letters = p.letters, label = p.label or p.name,
             price = CONFIG.PRICES.plate, swatch = curColor,
         }
     end
     for _, c in ipairs(CONFIG.PLATE_COLORS) do
         rows[#rows + 1] = {
             kind = "plate_color", value = c.name, color = c.color,
-            label = "Letras " .. c.name:lower(), price = CONFIG.PRICES.plate, swatch = c.color,
+            label = c.label or c.name, price = CONFIG.PRICES.plate, swatch = c.color,
         }
     end
     return rows
@@ -2269,35 +2310,35 @@ end
 
 local function roofRows(v)
     return {
-        { kind = "roof", value = false, collapsed = false, label = "Capota levantada",
+        { kind = "roof", value = false, collapsed = false, label = T("Capota levantada", "Roof up"),
           price = CONFIG.PRICES.roof },
-        { kind = "roof", value = true, collapsed = true, label = "Capota recolhida",
+        { kind = "roof", value = true, collapsed = true, label = T("Capota recolhida", "Roof down"),
           price = CONFIG.PRICES.roof },
     }
 end
 
 local function savedRows(v)
     local rows = {}
-    local saveLabel = "Salvar carro atual"
+    local saveLabel = T("Salvar carro atual", "Save current car")
     if S.car and S.car.savedId then
         local rec = recordById(S.car.savedId)
-        if rec then saveLabel = "Sobrescrever: " .. rec.name end
+        if rec then saveLabel = string.format(T("Sobrescrever: %s", "Overwrite: %s"), rec.name) end
     end
     rows[#rows + 1] = { kind = "saved_save", value = "save", label = saveLabel, price = 0, previewable = false }
     for _, rec in ipairs(S.saved) do
         rows[#rows + 1] = { kind = "saved_apply", value = rec.id, rec = rec,
-                            label = "Aplicar: " .. rec.name, price = 0, previewable = false }
+                            label = string.format(T("Aplicar: %s", "Apply: %s"), rec.name), price = 0, previewable = false }
     end
     for _, rec in ipairs(S.saved) do
         rows[#rows + 1] = { kind = "saved_spawn", value = rec.id, rec = rec,
-                            label = "Trazer: " .. rec.name, price = 0, previewable = false }
+                            label = string.format(T("Trazer: %s", "Bring out: %s"), rec.name), price = 0, previewable = false }
     end
     for _, rec in ipairs(S.saved) do
         rows[#rows + 1] = { kind = "saved_delete", value = rec.id, rec = rec,
-                            label = "Apagar: " .. rec.name, price = 0, previewable = false }
+                            label = string.format(T("Apagar: %s", "Delete: %s"), rec.name), price = 0, previewable = false }
     end
     if #S.saved == 0 then
-        rows[#rows + 1] = { kind = "none", value = "", label = "Nenhum carro salvo ainda.",
+        rows[#rows + 1] = { kind = "none", value = "", label = T("Nenhum carro salvo ainda.", "No saved cars yet."),
                             price = 0, previewable = false }
     end
     return rows
@@ -2306,13 +2347,13 @@ end
 local function wheelRows(v)
     if not S.wheelsProven then return nil end
     local rows = {
-        { kind = "wheels_restore", value = "restore", label = "Rodas de série", price = 0 },
+        { kind = "wheels_restore", value = "restore", label = T("Rodas de série", "Stock wheels"), price = 0 },
     }
     if S.wheelProof and S.wheelProof.kind == "A" then
-        rows[#rows + 1] = { kind = "wheels_A", value = "A", label = "Rodas alternativas (teste A)",
+        rows[#rows + 1] = { kind = "wheels_A", value = "A", label = T("Rodas alternativas (teste A)", "Alternative wheels (test A)"),
                             price = CONFIG.PRICES.wheels, swatch = { R = 0.30, G = 0.30, B = 0.32, A = 1 } }
     elseif S.wheelProof and S.wheelProof.kind == "B" then
-        rows[#rows + 1] = { kind = "wheels_B", value = "B", label = "Rodas da pintura especial (teste B)",
+        rows[#rows + 1] = { kind = "wheels_B", value = "B", label = T("Rodas da pintura especial (teste B)", "Livery wheels (test B)"),
                             price = CONFIG.PRICES.wheels, swatch = { R = 0.30, G = 0.30, B = 0.32, A = 1 } }
     end
     return rows
@@ -2320,17 +2361,17 @@ end
 
 local function buildTabs(v)
     local tabs = {
-        { id = "paint", name = "PINTURA", rows = paintRows(v) },
-        { id = "interior", name = "INTERIOR", rows = interiorRows(v) },
-        { id = "engine", name = "MOTOR", rows = engineRows(v) },
-        { id = "plate", name = "PLACA", rows = plateRows(v) },
+        { id = "paint", name = T("PINTURA", "PAINT"), rows = paintRows(v) },
+        { id = "interior", name = T("INTERIOR", "INTERIOR"), rows = interiorRows(v) },
+        { id = "engine", name = T("MOTOR", "ENGINE"), rows = engineRows(v) },
+        { id = "plate", name = T("PLACA", "PLATE"), rows = plateRows(v) },
     }
     if roofSupported(v) then
-        tabs[#tabs + 1] = { id = "roof", name = "CAPOTA", rows = roofRows(v) }
+        tabs[#tabs + 1] = { id = "roof", name = T("CAPOTA", "ROOF"), rows = roofRows(v) }
     end
-    tabs[#tabs + 1] = { id = "saved", name = "CARROS SALVOS", rows = savedRows(v) }
+    tabs[#tabs + 1] = { id = "saved", name = T("CARROS SALVOS", "SAVED CARS"), rows = savedRows(v) }
     local wr = wheelRows(v)
-    if wr then tabs[#tabs + 1] = { id = "wheels", name = "RODAS", rows = wr } end
+    if wr then tabs[#tabs + 1] = { id = "wheels", name = T("RODAS", "WHEELS"), rows = wr } end
     return tabs
 end
 
@@ -2556,10 +2597,12 @@ local function finishCommit(row, price, moneyBefore)
     end
     notifyChanged(v, row.kind, row.value, price)
     local balAfter = money()
-    local status = "Aplicado: " .. tostring(row.label) .. "."
+    local status = string.format(T("Aplicado: %s.", "Applied: %s."), tostring(row.label))
     if price > 0 and moneyBefore ~= nil then
         status = status .. "  −" .. fmtMoney(price) .. " D"
-        if balAfter ~= nil then status = status .. " · Saldo " .. fmtMoney(balAfter) .. " D" end
+        if balAfter ~= nil then
+            status = status .. string.format(T(" · Saldo %s D", " · Balance %s D"), fmtMoney(balAfter))
+        end
     end
     S.status, S.statusErr = status, false
     log(string.format("aplicado: %s = %s (%d D)", row.kind, tostring(row.value), price))
@@ -2569,28 +2612,28 @@ end
 local function commitNow(row)
     local v = S.car and S.car.obj
     if not S.open then return false end
-    if not valid(v) then S.status, S.statusErr = "O carro sumiu.", true; return false end
+    if not valid(v) then S.status, S.statusErr = T("O carro sumiu.", "The car is gone."), true; return false end
     if not row or row.kind == "none" then return false end
     if rowIsCurrent(row) and not rowPendingDiffers(row) then
-        S.status, S.statusErr = "Já está assim.", false
+        S.status, S.statusErr = T("Já está assim.", "Already like this."), false
         return false
     end
     local price = row.price or 0
     local moneyBefore = money()
     local okPrev, whyPrev = previewRow(v, row)
     if not okPrev then
-        S.status, S.statusErr = "O carro recusou esta opção.", true
+        S.status, S.statusErr = T("O carro recusou esta opção.", "The car rejected this option."), true
         log("prévia falhou: " .. tostring(whyPrev))
         return false
     end
     if moneyBefore ~= nil and moneyBefore < price then
-        S.status, S.statusErr = "Dinheiro insuficiente.", true
+        S.status, S.statusErr = T("Dinheiro insuficiente.", "Not enough money."), true
         return false
     end
     local okPay, whyPay = spend(price)
     if not okPay then
-        local gameMsg = (whyPay == "saldo insuficiente") and "Dinheiro insuficiente."
-            or "Não foi possível concluir a compra."
+        local gameMsg = (whyPay == "saldo insuficiente") and T("Dinheiro insuficiente.", "Not enough money.")
+            or T("Não foi possível concluir a compra.", "Could not complete the purchase.")
         S.status, S.statusErr = gameMsg, true
         log("economia recusou: " .. tostring(whyPay))
         return false
@@ -2609,15 +2652,15 @@ local function requestCommit(row)
     if price <= CONFIG.CONFIRM_ABOVE then return commitNow(row) end
     local bal = money()
     if bal ~= nil and bal < price then
-        S.status, S.statusErr = "Dinheiro insuficiente.", true
+        S.status, S.statusErr = T("Dinheiro insuficiente.", "Not enough money."), true
         return false
     end
     local body = string.format("%s — %s D.%s", tostring(row.label), fmtMoney(price),
-        bal ~= nil and ("  Saldo: " .. fmtMoney(bal) .. " D.") or "")
+        bal ~= nil and string.format(T("  Saldo: %s D.", "  Balance: %s D."), fmtMoney(bal)) or "")
     local ui = mafiaUI()
     if ui and type(ui.Confirm) == "function" then
         S.confirming = true
-        local ok, opened = pcall(ui.Confirm, "Confirmar compra", body,
+        local ok, opened = pcall(ui.Confirm, T("Confirmar compra", "Confirm purchase"), body,
             function()
                 S.confirming = false
                 commitNow(row)
@@ -2625,7 +2668,7 @@ local function requestCommit(row)
             end,
             function()
                 S.confirming = false
-                S.status, S.statusErr = "Compra cancelada.", false
+                S.status, S.statusErr = T("Compra cancelada.", "Purchase cancelled."), false
                 if render then render() end
             end)
         if ok and opened then
@@ -2635,7 +2678,8 @@ local function requestCommit(row)
         S.confirming = false
         log("MafiaUI.Confirm indisponível: " .. tostring(opened))
     end
-    askInline("Confirmar compra? Enter: sim · Esc: não", function() commitNow(row) end)
+    askInline(T("Confirmar compra? Enter: sim · Esc: não", "Confirm purchase? Enter: yes · Esc: no"),
+        function() commitNow(row) end)
     return true
 end
 
@@ -2850,8 +2894,9 @@ end
 
 local function rangeText(top, visible)
     local n = #currentRows()
-    if n > visible then return string.format("%d-%d de %d", top, top + visible - 1, n) end
-    return n .. (n == 1 and " opção" or " opções")
+    if n > visible then return string.format(T("%d-%d de %d", "%d-%d of %d"), top, top + visible - 1, n) end
+    if n == 1 then return string.format(T("%d opção", "%d option"), n) end
+    return string.format(T("%d opções", "%d options"), n)
 end
 
 render = function()
@@ -2878,7 +2923,8 @@ render = function()
 
     setText(ui.cache, "title", ui.title, S.title or CONFIG.TITLE)
     local bal = money()
-    setText(ui.cache, "balance", ui.balance, bal and ("SALDO  " .. fmtMoney(bal) .. " D") or "")
+    setText(ui.cache, "balance", ui.balance,
+        bal and string.format(T("SALDO  %s D", "BALANCE  %s D"), fmtMoney(bal)) or "")
     setColor(ui.cache, "balanceColor", ui.balanceBox, "SetContentColorAndOpacity", CONFIG.GOLD)
 
     local tab = S.tabs[S.tab]
@@ -2901,9 +2947,9 @@ render = function()
             if row.kind:sub(1, 6) == "saved_" or row.kind == "none" then
                 priceText, priceColor = "", CONFIG.DIM
             elseif pending then
-                priceText, priceColor = "prévia", CONFIG.GREEN
+                priceText, priceColor = T("prévia", "preview"), CONFIG.GREEN
             elseif current then
-                priceText, priceColor = "atual", CONFIG.DIM
+                priceText, priceColor = T("atual", "current"), CONFIG.DIM
             elseif row.price and row.price > 0 then
                 priceText = fmtMoney(row.price) .. " D"
                 priceColor = (bal == nil or bal >= row.price) and CONFIG.GOLD or CONFIG.RED
@@ -2995,7 +3041,7 @@ local function openFor(v, isTest, shop)
     S.open = true
     S.testOpen = isTest == true
     S.shop = shop or nil
-    S.title = shop and string.upper(tostring(shop.title or shop.name or "Oficina")) or CONFIG.TITLE
+    S.title = shop and string.upper(tostring(shop.title or shop.name or T("Oficina", "Body shop"))) or CONFIG.TITLE
     hidePromptText() -- o texto some com o painel aberto; o carro não fica bloqueado
     S.car = {
         obj = v, addr = addrOf(v), name = nameOf(v), label = vehicleId(v),
@@ -3091,16 +3137,16 @@ end
 ---------------------------------------------------------------------------
 local function doSavedApply(row)
     local rec = row.rec or recordById(row.value)
-    if not rec then S.status, S.statusErr = "Registro não encontrado.", true; return end
+    if not rec then S.status, S.statusErr = T("Registro não encontrado.", "Saved car not found."), true; return end
     if not recordMatchesModel(S.car and S.car.obj or nil, rec) then
-        S.status, S.statusErr = "Este carro é de outro modelo.", true
+        S.status, S.statusErr = T("Este carro é de outro modelo.", "This car is a different model."), true
         return
     end
     local ok, why = applySavedToCurrent(rec)
     if ok then
-        S.status, S.statusErr = "Aplicado: " .. rec.name .. ".", false
+        S.status, S.statusErr = string.format(T("Aplicado: %s.", "Applied: %s."), rec.name), false
     else
-        S.status, S.statusErr = "Não foi possível aplicar o registro.", true
+        S.status, S.statusErr = T("Não foi possível aplicar o registro.", "Could not apply the saved car."), true
         log("aplicar registro falhou: " .. tostring(why))
     end
     refreshTabs()
@@ -3108,15 +3154,15 @@ end
 
 local function doSavedSpawn(row)
     local rec = row.rec or recordById(row.value)
-    if not rec then S.status, S.statusErr = "Registro não encontrado.", true; return end
+    if not rec then S.status, S.statusErr = T("Registro não encontrado.", "Saved car not found."), true; return end
     local ticket, why = spawnSavedCar(rec)
     if ticket then
-        S.status, S.statusErr = "Trazendo: " .. rec.name .. "...", false
+        S.status, S.statusErr = string.format(T("Trazendo: %s...", "Bringing out: %s..."), rec.name), false
         if ticket.done and valid(ticket.vehicle) then
-            S.status, S.statusErr = "Trazido: " .. rec.name .. ".", false
+            S.status, S.statusErr = string.format(T("Trazido: %s.", "Brought out: %s."), rec.name), false
         end
     else
-        S.status, S.statusErr = "Não foi possível trazer o carro.", true
+        S.status, S.statusErr = T("Não foi possível trazer o carro.", "Could not bring out the car."), true
         log("trazer carro falhou: " .. tostring(why))
     end
 end
@@ -3124,9 +3170,9 @@ end
 local function doSavedSave()
     local rec, why = saveCurrentCar(nil, nil)
     if rec then
-        S.status, S.statusErr = "Salvo: " .. rec.name .. ".", false
+        S.status, S.statusErr = string.format(T("Salvo: %s.", "Saved: %s."), rec.name), false
     else
-        S.status, S.statusErr = "Não foi possível salvar.", true
+        S.status, S.statusErr = T("Não foi possível salvar.", "Could not save."), true
         log("salvar falhou: " .. tostring(why))
     end
     refreshTabs()
@@ -3135,12 +3181,12 @@ end
 local function doSavedDelete(row)
     local rec = row.rec or recordById(row.value)
     if not rec then return end
-    askInline("Apagar " .. rec.name .. "? Enter: sim · Esc: não", function()
+    askInline(string.format(T("Apagar %s? Enter: sim · Esc: não", "Delete %s? Enter: yes · Esc: no"), rec.name), function()
         local ok, why = deleteRecord(rec.id)
         if ok then
-            S.status, S.statusErr = "Registro apagado.", false
+            S.status, S.statusErr = T("Registro apagado.", "Saved car deleted."), false
         else
-            S.status, S.statusErr = "Não foi possível apagar.", true
+            S.status, S.statusErr = T("Não foi possível apagar.", "Could not delete."), true
             log("apagar falhou: " .. tostring(why))
         end
         refreshTabs()
@@ -3170,10 +3216,10 @@ local function activateRow(row)
     if not row or row.kind == "none" then return end
     if row.kind:sub(1, 6) == "saved_" then return activateSaved(row) end
     local v = S.car and S.car.obj
-    if not valid(v) then S.status, S.statusErr = "O carro sumiu.", true; return end
+    if not valid(v) then S.status, S.statusErr = T("O carro sumiu.", "The car is gone."), true; return end
     local ok, why = previewRow(v, row)
     if not ok then
-        S.status, S.statusErr = "O carro recusou esta opção.", true
+        S.status, S.statusErr = T("O carro recusou esta opção.", "The car rejected this option."), true
         log("prévia falhou: " .. tostring(why))
         return
     end
@@ -3238,7 +3284,7 @@ local function onKey(name)
             render()
         elseif name == "esc" then
             S.inlineConfirm = nil
-            S.status, S.statusErr = "Compra cancelada.", false
+            S.status, S.statusErr = T("Compra cancelada.", "Purchase cancelled."), false
             render()
         end
         return
@@ -3271,7 +3317,7 @@ local function onKey(name)
     if row and row.previewable ~= false and row.kind ~= "none" then
         local ok, why = previewRow(S.car.obj, row)
         if not ok then
-            S.status, S.statusErr = "O carro recusou esta opção.", true
+            S.status, S.statusErr = T("O carro recusou esta opção.", "The car rejected this option."), true
             log("prévia falhou: " .. tostring(why))
         end
     end
@@ -3318,14 +3364,15 @@ end
 
 local function multLabels(values)
     local t = {}
-    for _, v in ipairs(values) do t[v] = "x" .. tostring(v):gsub("%.", ",") end
+    for _, v in ipairs(values) do t[v] = "x" .. T((tostring(v):gsub("%.", ",")), tostring(v)) end
     return t
 end
 
 local function confirmLabels(values)
     local t = {}
     for _, v in ipairs(values) do
-        if v == 0 then t[v] = "sempre" else t[v] = "acima de " .. fmtMoney(v) .. " D" end
+        if v == 0 then t[v] = T("sempre", "always")
+        else t[v] = string.format(T("acima de %s D", "above %s D"), fmtMoney(v)) end
     end
     return t
 end
@@ -3339,7 +3386,7 @@ local function registerMenu()
 
     local options = {
         {
-            id = "missions", name = "Permitir em missões/jobs", kind = "bool",
+            id = "missions", name = T("Permitir em missões/jobs", "Allow during missions/jobs"), kind = "bool",
             get = function() return S.missions end,
             set = function(v)
                 S.missions = v and true or false
@@ -3349,17 +3396,17 @@ local function registerMenu()
     }
 
     local priceOpts = {
-        { id = "price_exterior", name = "Preço: pintura", key = "exterior",
+        { id = "price_exterior", name = T("Preço: pintura", "Price: paint"), key = "exterior",
           values = CONFIG.PRICE_OPTIONS.price_exterior, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_exterior) },
-        { id = "price_livery", name = "Preço: pintura especial", key = "livery",
+        { id = "price_livery", name = T("Preço: pintura especial", "Price: livery"), key = "livery",
           values = CONFIG.PRICE_OPTIONS.price_livery, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_livery) },
-        { id = "price_interior", name = "Preço: interior", key = "interior",
+        { id = "price_interior", name = T("Preço: interior", "Price: interior"), key = "interior",
           values = CONFIG.PRICE_OPTIONS.price_interior, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_interior) },
-        { id = "price_plate", name = "Preço: placa", key = "plate",
+        { id = "price_plate", name = T("Preço: placa", "Price: plate"), key = "plate",
           values = CONFIG.PRICE_OPTIONS.price_plate, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_plate) },
-        { id = "price_roof", name = "Preço: capota", key = "roof",
+        { id = "price_roof", name = T("Preço: capota", "Price: roof"), key = "roof",
           values = CONFIG.PRICE_OPTIONS.price_roof, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_roof) },
-        { id = "price_wheels", name = "Preço: rodas", key = "wheels",
+        { id = "price_wheels", name = T("Preço: rodas", "Price: wheels"), key = "wheels",
           values = CONFIG.PRICE_OPTIONS.price_wheels, labels = priceLabels(CONFIG.PRICE_OPTIONS.price_wheels) },
     }
     for _, opt in ipairs(priceOpts) do
@@ -3375,7 +3422,7 @@ local function registerMenu()
         }
     end
     options[#options + 1] = {
-        id = "engine_price_mult", name = "Preço: motor", kind = "choice",
+        id = "engine_price_mult", name = T("Preço: motor", "Price: engine"), kind = "choice",
         values = CONFIG.PRICE_OPTIONS.engine_price_mult,
         labels = multLabels(CONFIG.PRICE_OPTIONS.engine_price_mult),
         get = function() return CONFIG.ENGINE_PRICE_MULT end,
@@ -3385,7 +3432,7 @@ local function registerMenu()
         end,
     }
     options[#options + 1] = {
-        id = "confirm_above", name = "Confirmar compra acima de", kind = "choice",
+        id = "confirm_above", name = T("Confirmar compra acima de", "Confirm purchases above"), kind = "choice",
         values = CONFIG.PRICE_OPTIONS.confirm_above,
         labels = confirmLabels(CONFIG.PRICE_OPTIONS.confirm_above),
         get = function() return CONFIG.CONFIRM_ABOVE end,
@@ -3396,12 +3443,12 @@ local function registerMenu()
     }
 
     options[#options + 1] = {
-        id = "mobile", name = "Oficina móvel (G em qualquer lugar)", kind = "bool",
+        id = "mobile", name = T("Oficina móvel (G em qualquer lugar)", "Mobile body shop (G anywhere)"), kind = "bool",
         get = function() return CONFIG.MOBILE == true end,
         set = function(v) CONFIG.MOBILE = v == true end,
     }
     options[#options + 1] = {
-        id = "camera", name = "Câmera cinematográfica ao abrir", kind = "bool",
+        id = "camera", name = T("Câmera cinematográfica ao abrir", "Cinematic camera on open"), kind = "bool",
         get = function() return CONFIG.CAMERA == true end,
         set = function(v)
             CONFIG.CAMERA = v == true
@@ -3411,7 +3458,7 @@ local function registerMenu()
 
     pcall(bus.registerModule, {
         id = "bodyshop",
-        name = "Oficina de carroceria (bodyshop)",
+        name = T("Oficina de carroceria (bodyshop)", "Body shop"),
         isEnabled = function() return S.enabled end,
         setEnabled = function(b)
             S.enabled = b and true or false
@@ -3548,8 +3595,8 @@ _G.MafiaBodyshop = {
             if type(s) == "table" and type(s.loc) == "table" and s.loc.X then
                 out[#out + 1] = {
                     id = "bodyshop_" .. tostring(s.id or "oficina"),
-                    name = s.markerTitle or s.name or "Oficina",
-                    desc = s.markerDesc or "Oficina de carroceria. Personalize o carro.",
+                    name = s.markerTitle or s.name or T("Oficina", "Body shop"),
+                    desc = s.markerDesc or T("Oficina de carroceria. Personalize o carro.", "Body shop. Customize your car."),
                     loc = { X = s.loc.X, Y = s.loc.Y, Z = s.loc.Z },
                     rot = { Pitch = 0, Yaw = tonumber(s.markerYaw) or 0, Roll = 0 },
                 }

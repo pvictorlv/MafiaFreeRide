@@ -50,6 +50,31 @@ end
 
 local UEHelpers = require("UEHelpers")
 
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
+
 ---------------------------------------------------------------------------
 -- Configuração (nada de número de gameplay espalhado pelo código)
 ---------------------------------------------------------------------------
@@ -3132,17 +3157,17 @@ do
         S.menuRegistered = true
         bus.registerModule({
             id = MODULE_ID,
-            name = "Puppets ambientes",
+            name = T("Puppets ambientes", "Ambient puppets"),
             isEnabled = function() return S.enabled == true end,
             setEnabled = setEnabled,
             options = {
                 {
-                    id = "react", name = "Reagir a tiros/ameaça", kind = "bool",
+                    id = "react", name = T("Reagir a tiros/ameaça", "React to gunfire/threats"), kind = "bool",
                     get = function() return CONFIG.React == true end,
                     set = function(v) CONFIG.React = v == true end,
                 },
                 {
-                    id = "walkers", name = "Sair para andar", kind = "bool",
+                    id = "walkers", name = T("Sair para andar", "Go out walking"), kind = "bool",
                     get = function() return CONFIG.Walkers == true end,
                     set = function(v) CONFIG.Walkers = v == true end,
                 },
