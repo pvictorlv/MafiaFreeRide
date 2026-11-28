@@ -35,6 +35,11 @@
 --   NativeLoot(text, lootType?)   -> linha de saque nativa (LootingTextWindow), saída animada
 --                                    após ~3 s; falha cai no Toast.
 --   NativeRelease(kind?)          -> remove do viewport o(s) widget(s) nativos.
+--   MissionHUD.SetEnabled(v) / Refresh() / Status()
+--                                 -> status dos mods (gangue/policia) no HUD de missão NATIVO,
+--                                    pelo presenter vivo UObjectiveTextPresenter (BaseViewModel);
+--                                    NÃO usa o caminho UNoesisInstance de CONFIG.NativeUI.
+--                                    Ligado por CONFIG.MissionHUD (F12), ligado por padrão com subs; F12 desliga.
 --   UI nativa é experimental (CONFIG.NativeUI, F12): XAML -> UNoesisInstance, um widget por tipo,
 --   fixado no RootSet; qualquer falha retorna false e o chamador segue com o UMG.
 --   Color(kind), Colors, Config, State, Key(name), IsConfirmOpen(), CloseConfirm(reason)
@@ -55,6 +60,31 @@
 -- .Prompt("Falar com Pasquale"), .Confirm("Vender carro?", "...", fn, fn), .StyleText(tb,"title").
 
 local UEHelpers = require("UEHelpers")
+
+-- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
+-- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+local T
+do
+    local standaloneLang
+    local function lang()
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
+        if standaloneLang == nil then
+            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
+            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+            if not lib or not lib:IsValid() then return "en" end
+            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+            if not ok or type(v) ~= "string" or v == "" then return "en" end
+            standaloneLang = v:lower():match("^pt") and "pt" or "en"
+        end
+        return standaloneLang
+    end
+    --- Escolhe o texto do idioma atual do jogo.
+    ---@param pt string texto em português
+    ---@param en string texto em inglês
+    ---@return string
+    T = function(pt, en) return lang() == "pt" and pt or en end
+end
 
 local CONFIG = {
     Z_PROMPT = 70,
@@ -134,6 +164,21 @@ local CONFIG = {
         Z = { wanted = 68, loot = 69, prompt = 70 },
     },
 
+    -- HUD de missão NATIVO: escreve no presenter vivo que o jogo já montou
+    -- (UObjectiveTextPresenter.BaseViewModel), NÃO pelo caminho UNoesisInstance.
+    -- Comprovado ao vivo em 28/11 (texto renderizado e restaurado; usuário confirmou).
+    -- Ligado por padrão com subs; F12 desliga.
+    MissionHUD = true,
+    MISSION_HUD = {
+        POLL_MS = 1000,          -- releitura do estado dos mods
+        RETRY_MS = 10000,        -- 2a (e última) descoberta do presenter
+        SUBS = true,             -- subobjetivos no HUD (F12 desliga)
+        SHOW_GANG = true,
+        SHOW_POLICE = true,
+        MAX_SUBS = 2,
+        SUB_PREFIX = "MafiaNativeHUD_",
+    },
+
     PROMPT = {
         KEY = "E",
         POSITION = { X = 0, Y = 0 },
@@ -148,8 +193,8 @@ local CONFIG = {
         WIDTH = 640,                        -- nativo: painel de 800, conteúdo 640
         BLOCK_MOVE = true,
         WATCH_MS = 500,
-        YES_TEXT = "SIM",
-        NO_TEXT = "NÃO",
+        YES_TEXT = T("SIM", "YES"),
+        NO_TEXT = T("NÃO", "NO"),
         UPPER_TITLE = true,
     },
 }
@@ -239,6 +284,34 @@ S.toast = S.toast or {}
 S.confirm = nil
 S.native = S.native or {}      -- widgets Noesis por tipo (wanted/prompt/loot)
 S.nativeXaml = S.nativeXaml or {} -- XAML carregado e fixado, reaproveitado entre recargas
+S.mh = S.mh or {}              -- HUD de missão nativo (presenter vivo)
+
+-- Restaura o texto/visibilidade originais do HUD de missão. Roda no teardown da recarga,
+-- antes de soltar a VM (sem notify: a VM antiga pode nem existir mais). Só usa valid(),
+-- FText e pcall; usable() ainda não existe neste ponto do arquivo.
+local function mhRestoreState(mh)
+    if type(mh) ~= "table" then return end
+    local vm = mh.vm
+    if valid(vm) and type(mh.saved) == "table" then
+        pcall(function() vm.MainObjectiveText = FText(tostring(mh.saved.text or "")) end)
+        pcall(function() vm.bMainTextVisibility = mh.saved.mainVis == true end)
+        pcall(function() vm.ObjectivesVisibility = mh.saved.objVis == true end)
+    end
+    if type(mh.subs) == "table" then
+        for _, rec in pairs(mh.subs) do
+            if type(rec) == "table" and valid(rec.obj) then
+                pcall(function() rec.obj.bSubObjectiveVisibility = false end)
+            end
+        end
+    end
+    if type(mh.extra) == "table" then
+        for _, rec in pairs(mh.extra) do
+            if type(rec) == "table" and valid(rec.obj) then
+                pcall(function() rec.obj.bSubObjectiveVisibility = false end)
+            end
+        end
+    end
+end
 
 -- Recarga por dofile: desmonta o que o código anterior deixou e solta o movimento.
 do
@@ -269,6 +342,30 @@ do
             pcall(function() ent.widget:RemoveFromParent() end)
         end
         S.native[kind] = nil
+    end
+    -- HUD de missão: restaura o texto original antes de soltar a VM e cancela o loop
+    -- (a geração antiga para de rodar). subs/appended/nextSub ficam para readoção no
+    -- próximo presenter; o cache do CDO do NoesisFunctionLibrary também é preservado.
+    local mh = S.mh
+    if type(mh) == "table" then
+        if mh.loop then pcall(CancelDelayedAction, mh.loop) end
+        mhRestoreState(mh)
+        mh.presenter = nil
+        mh.vm = nil
+        mh.written = nil
+        mh.key = nil
+        mh.saved = nil
+        mh.passive = false
+        mh.loop = nil
+        mh.gen = nil
+        mh.findTries = 0
+        mh.nextFindAt = 0
+        mh.nativeSubs = nil
+        mh.lastError = nil
+        mh.passiveLogged = nil
+        mh.lostLogged = nil
+        mh.writeLogged = nil
+        mh.tickLogged = nil
     end
 end
 
@@ -598,7 +695,7 @@ local function NativeAlert(level, status, text)
     if not CONFIG.Enabled or not CONFIG.NativeUI then return false end
     if (tonumber(level) or 0) <= 0 then return false end
     local msg = tostring(text or "")
-    if msg == "" then msg = "PROCURADO" end
+    if msg == "" then msg = T("PROCURADO", "WANTED") end
     -- Primeiro alerta: preenche AlertText/Hostile antes do AddToViewport (ordem provada).
     local shownBeforeAdd = false
     local ent = nativeEnsure("wanted", function(e, vm)
@@ -778,6 +875,670 @@ local function NativeLoot(text, lootType)
         end)
     end)
     return true
+end
+
+---------------------------------------------------------------------------
+-- HUD de missão nativo (MissionHUD)
+--
+-- O jogo já monta o HUD de missão com um presenter vivo:
+--   BP_ObjectiveTextPresenter_C (GameUI) -> UBasePresenter.BaseViewModel
+--   -> UObjectiveTextViewModel (MainObjectiveText, bMainTextVisibility,
+--      ObjectivesVisibility, SubObjectives).
+-- Escrevemos nesse VM e avisamos o Noesis com UNoesisFunctionLibrary:
+-- NotifyChanged/NotifyArrayChanged. NÃO é o caminho UNoesisInstance de CONFIG.NativeUI
+-- (que crashou em 27/11); nada aqui cria widget Noesis.
+--
+-- Comprovado ao vivo em 28/11 (canal do coordenador): o texto escrito apareceu na tela
+-- e foi restaurado; o CDO /Script/NoesisRuntime.Default__NoesisFunctionLibrary existe e
+-- NotifyChanged/NotifyArrayChanged não lançam; USubObjectiveData constrói e entra no
+-- TArray.SubObjectives. Regras: pcall/valid()/usable() em tudo, FName("...") sempre para
+-- parâmetro FName, SubObjectiveID lido só por :ToString() (tostring devolve o userdata).
+--
+-- Descoberta: no máximo 2 rodadas de FindAllOf por VM (inicial + 1 retry após RETRY_MS),
+-- nunca no tick de 1 s. Se o presenter morrer, uma única nova descoberta.
+-- Gate: texto principal não vazio que não seja o nosso = missão; qualquer subobjetivo
+-- NATIVO (ID sem o prefixo) = missão. Nesse caso ficamos passivos e escondemos os nossos
+-- subs, sem escrever. Entradas com o prefixo são sempre nossas (inclusive sobras de
+-- sondas antigas) e são adotadas/escondidas quando não usadas.
+---------------------------------------------------------------------------
+local MH_CANDIDATES = { "BP_ObjectiveTextPresenter_C", "ObjectiveTextPresenter" }
+local MH_ROMAN = { "I", "II", "III" }
+
+local function mhNowMs()
+    return os.clock() * 1000
+end
+
+-- FText -> string. Nunca use tostring() em FText/FName: devolve o userdata.
+local function mhText(ft)
+    if ft == nil then return nil end
+    local ok, s = pcall(function() return ft:ToString() end)
+    if ok and type(s) == "string" then return s end
+    return nil
+end
+
+local function mhName(obj)
+    if not valid(obj) then return nil end
+    local ok, n = pcall(function() return obj:GetFullName() end)
+    if ok and type(n) == "string" then return n end
+    return nil
+end
+
+-- CDO do NoesisFunctionLibrary: objeto /Script (vive o processo). Resolvido uma vez e
+-- cacheado; FindFirstOf só como fallback dessa única vez. Falha fica marcada em false.
+local function mhLib()
+    local mh = S.mh
+    if type(mh) ~= "table" then return nil end
+    if usable(mh.lib) then return mh.lib end
+    if mh.lib == false then return nil end
+    local lib = nil
+    local ok, cdo = pcall(StaticFindObject, "/Script/NoesisRuntime.Default__NoesisFunctionLibrary")
+    if ok and usable(cdo) then lib = cdo end
+    if not usable(lib) then
+        local ok2, first = pcall(FindFirstOf, "NoesisFunctionLibrary")
+        if ok2 and usable(first) then lib = first end
+    end
+    if not usable(lib) then
+        mh.lib = false
+        if not mh.libLogged then
+            mh.libLogged = true
+            log("MissionHUD: NoesisFunctionLibrary ausente; HUD sem notify")
+        end
+        return nil
+    end
+    mh.lib = lib
+    return lib
+end
+
+-- NotifyChanged/NotifyArrayChanged com FName de verdade (crash 18:03: string crua em
+-- parâmetro FName derrubou o jogo). Nunca lança; loga uma vez se falhar.
+local function mhNotify(owner, prop, array)
+    if not usable(owner) then return false end
+    local lib = mhLib()
+    if not lib then return false end
+    local ok = pcall(function()
+        local name = FName(prop)
+        if array then
+            lib:NotifyArrayChanged(owner, name)
+        else
+            lib:NotifyChanged(owner, name)
+        end
+    end)
+    if not ok then
+        local mh = S.mh
+        if type(mh) == "table" and not mh.notifyLogged then
+            mh.notifyLogged = true
+            log("MissionHUD: NotifyChanged/NotifyArrayChanged falhou")
+        end
+    end
+    return ok
+end
+
+-- Uma rodada de busca: para no primeiro presenter com BaseViewModel legível.
+local function mhFindOnce()
+    for _, cname in ipairs(MH_CANDIDATES) do
+        local ok, objs = pcall(FindAllOf, cname)
+        if ok and type(objs) == "table" then
+            for i = 1, #objs do
+                local p = objs[i]
+                if usable(p) then
+                    local okVm, vm = pcall(function() return p.BaseViewModel end)
+                    if okVm and usable(vm) then
+                        local okRead = pcall(function() return vm.MainObjectiveText end)
+                        if okRead then return p, vm end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function mhDiscover(mh)
+    if (tonumber(mh.findTries) or 0) >= 2 then return false end
+    local now = mhNowMs()
+    if now < (tonumber(mh.nextFindAt) or 0) then return false end
+    if not safeWorld() then return false end
+    local p, vm = mhFindOnce()
+    mh.findTries = (tonumber(mh.findTries) or 0) + 1
+    local retry = tonumber(CONFIG.MISSION_HUD.RETRY_MS) or 10000
+    mh.nextFindAt = now + retry
+    if p and vm then
+        mh.presenter, mh.vm = p, vm
+        mh.findTries = 0
+        mh.nextFindAt = 0
+        mh.lostLogged = nil
+        log("MissionHUD: presenter vivo: " .. tostring(mhName(p)))
+        return true
+    end
+    if mh.findTries == 1 then
+        log("MissionHUD: presenter ausente; nova tentativa em " .. tostring(retry) .. " ms")
+    end
+    return false
+end
+
+local function mhEnsure(mh)
+    if usable(mh.presenter) and usable(mh.vm) then return true end
+    local had = (mh.presenter ~= nil) or (mh.vm ~= nil)
+    mh.presenter, mh.vm = nil, nil
+    if had then
+        -- A VM foi embora: não há o que restaurar; uma única nova descoberta.
+        mh.saved = nil
+        mh.written = nil
+        mh.key = nil
+        mh.passive = false
+        mh.passiveLogged = nil
+        mh.findTries = 1
+        mh.nextFindAt = 0
+        if not mh.lostLogged then
+            mh.lostLogged = true
+            log("MissionHUD: presenter perdeu a validade; uma nova descoberta")
+        end
+    end
+    return mhDiscover(mh)
+end
+
+-- FName do SubObjectiveID -> string. Só :ToString(); tostring() devolve o userdata.
+local function mhSubIdOf(obj)
+    if not usable(obj) then return nil end
+    local ok, id = pcall(function() return obj.SubObjectiveID end)
+    if not ok or id == nil then return nil end
+    local ok2, s = pcall(function() return id:ToString() end)
+    if ok2 and type(s) == "string" and s ~= "" and s ~= "None" then return s end
+    return nil
+end
+
+-- Escaneia vm.SubObjectives e separa o que é nosso (prefixo) do que é missão nativa.
+-- Um ID ilegível conta como nativo (conservador). Nunca remove nem esvazia o array.
+local function mhAdoptSubs(mh)
+    local vm = mh.vm
+    if not usable(vm) then return end
+    mh.subs = type(mh.subs) == "table" and mh.subs or {}
+    mh.nextSub = tonumber(mh.nextSub) or 1
+    local oldExtra = type(mh.extra) == "table" and mh.extra or {}
+    local ok, arr = pcall(function() return vm.SubObjectives end)
+    if not ok or arr == nil then return end
+    local prefix = CONFIG.MISSION_HUD.SUB_PREFIX
+    local byId, ours, native = {}, 0, 0
+    for i = 1, #arr do
+        local obj = arr[i]
+        local id = usable(obj) and mhSubIdOf(obj) or nil
+        if id and id:sub(1, #prefix) == prefix then
+            byId[id] = obj
+            ours = ours + 1
+        else
+            native = native + 1
+        end
+    end
+    for _, rec in pairs(mh.subs) do
+        if type(rec) == "table" and rec.id then
+            local obj = byId[rec.id]
+            if usable(obj) then
+                rec.obj, rec.appended = obj, true
+            else
+                if not usable(rec.obj) then rec.obj = nil end
+                rec.appended = false
+            end
+        end
+    end
+    -- Órfãos nossos (sobras de sonda/versão anterior): adota e esconde quando não usados.
+    local extra = {}
+    for id, obj in pairs(byId) do
+        local used = false
+        for _, rec in pairs(mh.subs) do
+            if type(rec) == "table" and rec.id == id then used = true; break end
+        end
+        if not used then
+            local prev = oldExtra[id]
+            extra[id] = { obj = obj, visible = type(prev) == "table" and prev.visible or nil }
+        end
+    end
+    mh.extra = extra
+    mh.appended = ours
+    mh.nativeSubs = native
+end
+
+local function mhHideSub(rec)
+    if type(rec) ~= "table" then return end
+    if rec.visible == false then return end
+    rec.visible = false
+    if usable(rec.obj) then
+        pcall(function() rec.obj.bSubObjectiveVisibility = false end)
+        mhNotify(rec.obj, "bSubObjectiveVisibility")
+    end
+end
+
+local function mhHideExtras(mh)
+    if type(mh.extra) ~= "table" then return end
+    for _, rec in pairs(mh.extra) do mhHideSub(rec) end
+end
+
+local function mhHideSubs(mh)
+    if type(mh.subs) == "table" then
+        for _, rec in pairs(mh.subs) do mhHideSub(rec) end
+    end
+    mhHideExtras(mh)
+end
+
+-- Garante o USubObjectiveData do slot (id = prefixo..slot) e o anexa UMA vez ao array.
+-- Se o objeto saiu do array (o jogo pode limpar), anexa de novo; nunca remove nativos.
+local function mhEnsureSub(mh, slot)
+    mh.subs = type(mh.subs) == "table" and mh.subs or {}
+    local prefix = CONFIG.MISSION_HUD.SUB_PREFIX
+    local rec = mh.subs[slot]
+    if type(rec) ~= "table" then
+        rec = { id = prefix .. tostring(slot), visible = false }
+        mh.subs[slot] = rec
+        mh.nextSub = math.max(tonumber(mh.nextSub) or 1, slot + 1)
+    end
+    if not usable(rec.obj) then
+        rec.obj, rec.appended = nil, false
+        local cls = class("/Script/NeroUI.SubObjectiveData")
+        if not valid(cls) then return nil end
+        local world = safeWorld()
+        if not world then return nil end
+        local gi = nil
+        local okGi, g = pcall(function()
+            return UEHelpers.GetGameplayStatics():GetGameInstance(world)
+        end)
+        if okGi and usable(g) then gi = g end
+        if not usable(gi) then return nil end
+        local ok, obj = pcall(StaticConstructObject, cls, gi, 0)
+        if not ok or not usable(obj) then
+            if not mh.subLogged then
+                mh.subLogged = true
+                log("MissionHUD: USubObjectiveData não construído; sem subs")
+            end
+            return nil
+        end
+        rec.obj = obj
+    end
+    -- O gate e a readocao dependem do SubObjectiveID do OBJETO (o rec.id e so a
+    -- chave Lua). Um sub sem ID parece nativo e travava o HUD em modo passivo.
+    if mhSubIdOf(rec.obj) ~= rec.id then
+        pcall(function() rec.obj.SubObjectiveID = FName(rec.id) end)
+    end
+    if mhSubIdOf(rec.obj) ~= rec.id then
+        if not mh.subIdLogged then
+            mh.subIdLogged = true
+            log("MissionHUD: SubObjectiveID não fixou; sem subs")
+        end
+        return nil
+    end
+    if not rec.appended then
+        if not usable(mh.vm) then return nil end
+        if not arrayAppend(mh.vm, "SubObjectives", rec.obj) then
+            if not mh.appendLogged then
+                mh.appendLogged = true
+                log("MissionHUD: SubObjectives não aceitou o sub; sem subs")
+            end
+            return nil
+        end
+        rec.appended = true
+        mh.appended = (tonumber(mh.appended) or 0) + 1
+        mhNotify(mh.vm, "SubObjectives", true)
+    end
+    return rec
+end
+
+local function mhCurrentText(vm)
+    if not usable(vm) then return nil end
+    local ok, ft = pcall(function() return vm.MainObjectiveText end)
+    if not ok then return nil end
+    return mhText(ft)
+end
+
+-- Livre = texto principal vazio (ou o nosso) e nenhum subobjetivo nativo.
+local function mhMissionFree(mh)
+    local cur = mhCurrentText(mh.vm)
+    if cur == nil then return false end
+    if cur ~= "" and cur ~= mh.written then return false end
+    if (tonumber(mh.nativeSubs) or 0) > 0 then return false end
+    return true
+end
+
+local function mhCaptureSaved(mh)
+    if type(mh.saved) == "table" then return end
+    local vm = mh.vm
+    local cur = mhCurrentText(vm)
+    if cur == nil then return end
+    local okMain, mv = pcall(function() return vm.bMainTextVisibility end)
+    local okObj, ov = pcall(function() return vm.ObjectivesVisibility end)
+    mh.saved = {
+        text = cur,
+        mainVis = okMain and mv == true,
+        objVis = okObj and ov == true,
+    }
+end
+
+local function mhStatusOf(modName)
+    local m = rawget(_G, modName)
+    if type(m) ~= "table" or type(m.Status) ~= "function" then return nil end
+    local ok, st = pcall(m.Status)
+    if ok and type(st) == "table" then return st end
+    return nil
+end
+
+local function mhGangInfo()
+    local st = mhStatusOf("MafiaAllies")
+    if not st then return nil end
+    local n = tonumber(st.gang) or 0
+    if n <= 0 then return nil end
+    local max = tonumber(st.max) or n
+    local names = {}
+    if type(st.names) == "table" then
+        for i = 1, #st.names do
+            local s = st.names[i]
+            if type(s) == "string" and s ~= "" then names[#names + 1] = s end
+        end
+    end
+    return { count = n, max = max, names = names }
+end
+
+local function mhPoliceInfo()
+    local st = mhStatusOf("MafiaPolice")
+    if not st then return nil end
+    local level = tonumber(st.level) or 0
+    if level <= 0 then return nil end
+    local status = string.lower(tostring(st.status or ""))
+    local label
+    if status == "dispatched" or status == "pending" then
+        label = T("DENÚNCIA", "REPORTED")
+    elseif status == "seen" then
+        label = T("VISTO", "SPOTTED")
+    elseif status == "search" then
+        label = (level == 1) and T("INVESTIGANDO", "INVESTIGATING") or T("BUSCANDO", "SEARCHING")
+    elseif status == "escape" then
+        label = T("FUGA", "ESCAPING")
+    else
+        label = string.upper(tostring(st.status or ""))
+        if label == "" then label = T("PROCURADO", "WANTED") end
+    end
+    local roman = MH_ROMAN[level] or tostring(level)
+    return { level = level, label = label, roman = roman,
+             text = T("PROCURADO ", "WANTED ") .. roman .. " · " .. label }
+end
+
+local function mhGangText(g)
+    local s = string.format(T("GANGUE %d/%d", "GANG %d/%d"), g.count, g.max)
+    if #g.names > 0 then s = s .. " · " .. table.concat(g.names, ", ") end
+    return s
+end
+
+-- Principal: gangue (SHOW_GANG) e depois polícia (SHOW_POLICE); a outra vira sub se SUBS.
+-- Slots fixos: 1 = polícia, 2 = gangue (id prefixo..slot).
+local function mhBuildPlan(gang, police)
+    local showGang = (CONFIG.MISSION_HUD.SHOW_GANG == true) and gang ~= nil
+    local showPolice = (CONFIG.MISSION_HUD.SHOW_POLICE == true) and police ~= nil
+    local main, mainKind
+    if showGang then
+        main, mainKind = mhGangText(gang), "gang"
+    elseif showPolice then
+        main, mainKind = police.text, "police"
+    end
+    if main == nil then return nil end
+    local subs = {}
+    if CONFIG.MISSION_HUD.SUBS == true then
+        local max = tonumber(CONFIG.MISSION_HUD.MAX_SUBS) or 2
+        -- Lista sequencial (sem buraco): o slot 2 só existe depois do 1.
+        if mainKind ~= "police" and showPolice then
+            subs[#subs + 1] = { kind = "police", text = police.text }
+        end
+        if mainKind ~= "gang" and showGang then
+            subs[#subs + 1] = { kind = "gang", text = mhGangText(gang) }
+        end
+        while #subs > max do table.remove(subs) end
+    end
+    return { main = main, subs = subs }
+end
+
+local function mhWriteMain(mh, text)
+    local vm = mh.vm
+    local ok = pcall(function()
+        vm.MainObjectiveText = FText(text)
+        vm.bMainTextVisibility = true
+        vm.ObjectivesVisibility = true
+    end)
+    if not ok then
+        mh.lastError = "falha ao escrever MainObjectiveText"
+        if not mh.writeLogged then
+            mh.writeLogged = true
+            log("MissionHUD: " .. mh.lastError)
+        end
+        return false
+    end
+    mh.lastError = nil
+    mh.written = text
+    mhNotify(vm, "MainObjectiveText")
+    mhNotify(vm, "bMainTextVisibility")
+    mhNotify(vm, "ObjectivesVisibility")
+    return true
+end
+
+local function mhApplySubs(mh, subs)
+    local max = tonumber(CONFIG.MISSION_HUD.MAX_SUBS) or 2
+    if max < 1 then max = 1 end
+    for slot = 1, max do
+        local spec = subs[slot]
+        if type(spec) == "table" then
+            local rec = mhEnsureSub(mh, slot)
+            if rec and usable(rec.obj) then
+                local typeVal = (spec.kind == "police") and 10 or 0
+                -- Le o texto/visibilidade reais: o jogo pode ter escondido ou trocado
+                -- o nosso sub; reafirmar so quando preciso evita FText por tick.
+                local curText = nil
+                pcall(function() curText = rec.obj.SubObjectiveText:ToString() end)
+                local textChanged = curText ~= spec.text
+                local wasVisible = false
+                pcall(function() wasVisible = rec.obj.bSubObjectiveVisibility == true end)
+                pcall(function()
+                    rec.obj.SubObjectiveType = typeVal
+                    if textChanged then rec.obj.SubObjectiveText = FText(spec.text) end
+                    rec.obj.bSubObjectiveVisibility = true
+                end)
+                rec.text, rec.kind = spec.text, spec.kind
+                rec.visible = true
+                if not wasVisible then
+                    mhNotify(rec.obj, "bSubObjectiveVisibility")
+                end
+                if textChanged then
+                    mhNotify(rec.obj, "SubObjectiveText")
+                end
+            end
+        else
+            local rec = type(mh.subs) == "table" and mh.subs[slot] or nil
+            mhHideSub(rec)
+        end
+    end
+    mhHideExtras(mh)
+end
+
+local function mhEnterPassive(mh)
+    if mh.passive == true then return end
+    -- Se o texto atual ainda é o nosso (o jogo só acrescentou um subobjetivo, por
+    -- exemplo), devolve o estado salvo; se o jogo já escreveu por cima, não toca.
+    local ours = false
+    if usable(mh.vm) and mh.written ~= nil and mhCurrentText(mh.vm) == mh.written then
+        ours = true
+    end
+    mh.passive = true
+    if ours and type(mh.saved) == "table" then
+        mhRestoreState(mh)
+        if usable(mh.vm) then
+            mhNotify(mh.vm, "MainObjectiveText")
+            mhNotify(mh.vm, "bMainTextVisibility")
+            mhNotify(mh.vm, "ObjectivesVisibility")
+        end
+    end
+    mh.saved = nil
+    mh.written = nil
+    mh.key = nil
+    mhHideSubs(mh)
+    if not mh.passiveLogged then
+        mh.passiveLogged = true
+        log("MissionHUD: HUD em uso pelo jogo (missão); modo passivo")
+    end
+end
+
+local function mhApply(mh, force)
+    if not mhEnsure(mh) then return false end
+    mhAdoptSubs(mh)
+
+    if not mhMissionFree(mh) then
+        mhEnterPassive(mh)
+        return false
+    end
+    if mh.passive == true then
+        mh.passive = false
+        mh.passiveLogged = nil
+        mh.key = nil
+    end
+
+    local gang = mhGangInfo()
+    local police = mhPoliceInfo()
+    local plan = mhBuildPlan(gang, police)
+
+    if plan == nil then
+        -- Sem dado dos mods: restaura o estado salvo e não escreve mais até mudar.
+        if not force and mh.key == false then
+            mhHideSubs(mh)
+            return true
+        end
+        mh.key = false
+        if type(mh.saved) == "table" then
+            mhRestoreState(mh)
+            if usable(mh.vm) then
+                mhNotify(mh.vm, "MainObjectiveText")
+                mhNotify(mh.vm, "bMainTextVisibility")
+                mhNotify(mh.vm, "ObjectivesVisibility")
+            end
+        end
+        mh.written = nil
+        mhHideSubs(mh)
+        return true
+    end
+
+    mhCaptureSaved(mh)
+    local parts = {}
+    for slot = 1, #plan.subs do
+        local s = plan.subs[slot]
+        if type(s) == "table" then
+            parts[#parts + 1] = tostring(slot) .. ":" .. tostring(s.kind) .. "=" .. tostring(s.text)
+        end
+    end
+    local key = plan.main .. "\n" .. table.concat(parts, "\n")
+    -- Reafirma se o jogo apagou/escondeu o nosso texto mesmo com o conteúdo igual.
+    local shown = mhCurrentText(mh.vm) == plan.main
+    if shown then
+        local okM, mv = pcall(function() return mh.vm.bMainTextVisibility end)
+        local okO, ov = pcall(function() return mh.vm.ObjectivesVisibility end)
+        shown = okM and mv == true and okO and ov == true
+    end
+    if not force and mh.key == key and shown then
+        -- Texto principal igual, mas o jogo pode ter escondido/limpo os subs:
+        -- reafirma os subs mesmo quando o principal nao muda.
+        mhApplySubs(mh, plan.subs)
+        return true
+    end
+    if not mhWriteMain(mh, plan.main) then return false end
+    mh.key = key
+    mhApplySubs(mh, plan.subs)
+    return true
+end
+
+local function mhTick(mh, force)
+    if not CONFIG.Enabled or not CONFIG.MissionHUD then return false end
+    if not safeWorld() then return false end
+    local ok, err = pcall(mhApply, mh, force)
+    if not ok then
+        mh.lastError = tostring(err)
+        if not mh.tickLogged then
+            mh.tickLogged = true
+            log("MissionHUD: ERRO no ciclo: " .. tostring(err))
+        end
+        return false
+    end
+    return true
+end
+
+local function mhStart()
+    local mh = S.mh
+    if type(mh) ~= "table" then return false end
+    if mh.loop then return true end
+    if not CONFIG.Enabled or not CONFIG.MissionHUD then return false end
+    -- Primeira leitura no contexto da chamada (load/F12/API), não no callback do loop:
+    -- a descoberta limitada usa FindAllOf uma vez por tentativa.
+    mhTick(mh, true)
+    local gen = {}
+    mh.gen = gen
+    local handle
+    handle = LoopInGameThreadWithDelay(CONFIG.MISSION_HUD.POLL_MS, function()
+        if S.mh ~= mh or mh.gen ~= gen or not CONFIG.Enabled or not CONFIG.MissionHUD then
+            if handle then pcall(CancelDelayedAction, handle) end
+            return true
+        end
+        mhTick(mh, false)
+        return false
+    end)
+    mh.loop = handle
+    return true
+end
+
+local function mhStopLoop(mh)
+    if type(mh) ~= "table" then return end
+    mh.gen = nil
+    if mh.loop then pcall(CancelDelayedAction, mh.loop) end
+    mh.loop = nil
+end
+
+local function mhRestoreNow(mh)
+    if usable(mh.vm) then
+        mhRestoreState(mh)
+        mhNotify(mh.vm, "MainObjectiveText")
+        mhNotify(mh.vm, "bMainTextVisibility")
+        mhNotify(mh.vm, "ObjectivesVisibility")
+    end
+    mhHideSubs(mh)
+    mh.written = nil
+    mh.key = nil
+    mh.saved = nil
+    mh.passive = false
+    mh.passiveLogged = nil
+end
+
+local function mhStop()
+    local mh = S.mh
+    if type(mh) ~= "table" then return false end
+    mhStopLoop(mh)
+    mhRestoreNow(mh)
+    return true
+end
+
+local function mhRefresh()
+    local mh = S.mh
+    if type(mh) ~= "table" then return false end
+    if not CONFIG.Enabled or not CONFIG.MissionHUD then return false end
+    if not mh.loop then mhStart() end
+    return mhTick(mh, true)
+end
+
+local function mhStatus()
+    local mh = type(S.mh) == "table" and S.mh or {}
+    local gang = mhGangInfo()
+    local police = mhPoliceInfo()
+    local main = nil
+    if usable(mh.vm) then main = mhCurrentText(mh.vm) end
+    return {
+        enabled = (CONFIG.Enabled == true and CONFIG.MissionHUD == true),
+        presenter = mhName(mh.presenter),
+        vm = mhName(mh.vm),
+        passive = mh.passive == true,
+        main = main,
+        written = mh.written,
+        subs = tonumber(mh.appended) or 0,
+        gang = gang and gang.count or nil,
+        police = police and police.level or nil,
+        error = mh.lastError,
+    }
 end
 
 ---------------------------------------------------------------------------
@@ -1315,6 +2076,10 @@ do
         CONFIG.UseNativeFont = setting("font", CONFIG.UseNativeFont)
         CONFIG.ToastEnabled = setting("toast", true)
         CONFIG.NativeUI = setting("native", CONFIG.NativeUI)
+        CONFIG.MissionHUD = setting("mission_hud", CONFIG.MissionHUD)
+        CONFIG.MISSION_HUD.SHOW_GANG = setting("mission_hud_gang", CONFIG.MISSION_HUD.SHOW_GANG)
+        CONFIG.MISSION_HUD.SHOW_POLICE = setting("mission_hud_police", CONFIG.MISSION_HUD.SHOW_POLICE)
+        CONFIG.MISSION_HUD.SUBS = setting("mission_hud_subs", CONFIG.MISSION_HUD.SUBS)
     else
         CONFIG.Enabled = true
         CONFIG.ToastEnabled = true
@@ -1327,7 +2092,7 @@ do
         and not rawget(_G, "MAFIAUI_TEST_MODE") then
         bus.registerModule({
             id = "ui",
-            name = "Interface (estilo do jogo)",
+            name = T("Interface (estilo do jogo)", "Interface (game style)"),
             isEnabled = function() return CONFIG.Enabled == true end,
             setEnabled = function(v)
                 CONFIG.Enabled = v == true
@@ -1335,11 +2100,16 @@ do
                     if S.prompt.widget then pcall(function() S.prompt.widget:SetVisibility(1) end) end
                     hideToast()
                     nativeDropAll()
+                    -- HUD de missão: suspende/restaura, mas preserva CONFIG.MissionHUD (o
+                    -- valor persistido só muda quando o usuário alterna a opção no menu).
+                    mhStop()
+                elseif CONFIG.MissionHUD then
+                    mhStart()
                 end
             end,
             options = {
                 {
-                    id = "font", name = "Fonte nativa do jogo", kind = "bool",
+                    id = "font", name = T("Fonte nativa do jogo", "Native game font"), kind = "bool",
                     get = function() return CONFIG.UseNativeFont == true end,
                     set = function(v)
                         CONFIG.UseNativeFont = v == true
@@ -1347,7 +2117,7 @@ do
                     end,
                 },
                 {
-                    id = "toast", name = "Avisos na tela", kind = "bool",
+                    id = "toast", name = T("Avisos na tela", "On-screen notices"), kind = "bool",
                     get = function() return CONFIG.ToastEnabled == true end,
                     set = function(v)
                         CONFIG.ToastEnabled = v == true
@@ -1355,7 +2125,7 @@ do
                     end,
                 },
                 {
-                    id = "native", name = "UI nativa do jogo (experimental)", kind = "bool",
+                    id = "native", name = T("UI nativa do jogo (experimental)", "Native game UI (experimental)"), kind = "bool",
                     get = function() return CONFIG.NativeUI == true end,
                     set = function(v)
                         CONFIG.NativeUI = v == true
@@ -1363,10 +2133,43 @@ do
                         if not CONFIG.NativeUI then nativeDropAll() end
                     end,
                 },
+                {
+                    id = "mission_hud", name = T("HUD de missão nativo", "Native mission HUD"), kind = "bool",
+                    get = function() return CONFIG.MissionHUD == true end,
+                    set = function(v)
+                        CONFIG.MissionHUD = v == true
+                        if CONFIG.MissionHUD and CONFIG.Enabled then
+                            mhStart()
+                            mhRefresh()
+                        else
+                            mhStop()
+                        end
+                    end,
+                },
+                {
+                    id = "mission_hud_gang", name = T("HUD de missão: gangue", "Mission HUD: gang"), kind = "bool",
+                    get = function() return CONFIG.MISSION_HUD.SHOW_GANG == true end,
+                    set = function(v)
+                        CONFIG.MISSION_HUD.SHOW_GANG = v == true
+                        mhRefresh()
+                    end,
+                },
+                {
+                    id = "mission_hud_police", name = T("HUD de missão: polícia", "Mission HUD: police"), kind = "bool",
+                    get = function() return CONFIG.MISSION_HUD.SHOW_POLICE == true end,
+                    set = function(v)
+                        CONFIG.MISSION_HUD.SHOW_POLICE = v == true
+                        mhRefresh()
+                    end,
+                },
             },
         })
     end
 end
+
+-- HUD de missão: se o ini pediu, começa junto com o mod. A descoberta do presenter é
+-- limitada (rodada inicial + 1 retry) e roda dentro do game thread.
+if CONFIG.MissionHUD and CONFIG.Enabled then mhStart() end
 
 ---------------------------------------------------------------------------
 -- API pública
@@ -1406,6 +2209,19 @@ _G.MafiaUI = {
         end)
         return ok
     end,
+
+    -- HUD de missão nativo (presenter vivo). Ligado por padrão; F12 desliga.
+    -- Status() devolve nomes completos em string, nunca UObject.
+    MissionHUD = {
+        SetEnabled = function(v)
+            CONFIG.MissionHUD = v == true
+            if CONFIG.MissionHUD and CONFIG.Enabled then return mhStart() end
+            return mhStop()
+        end,
+        Refresh = function() return mhRefresh() == true end,
+        Status = function() return try("MissionHUD.Status", mhStatus) end,
+    },
+
     -- Helper do mesmo estado Lua (diagnóstico/teste). As fachadas acima são o caminho normal.
     -- Show/Hide controlam a visibilidade do widget inteiro; as fachadas gerenciam o conteúdo.
     NativeUI = {
