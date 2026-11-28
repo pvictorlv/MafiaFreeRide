@@ -1091,3 +1091,19 @@ O crash `luaH_getshortstr` -> `convert_struct_to_lua_table` (dump
 - `beginReverse`/`updateReverse`/`endReverse` têm tripwire (`CONFIG.Debug`, padrão `false`) com
   módulo + nome/endereço do carro imediatamente antes do `K2_GetActorLocation`.
 - Parse OK; bundle `traffic.lua` rebuildado. Nada testado ao vivo nesta rodada.
+
+## 18. Trilhas de cavalo (2026-11-28)
+
+- **Sintoma:** rua sem carro, só cavalo, perto de (-8800, -78000). O jogador estava a 1–6 m de
+  `BP_LivingWorldSpline_C_UAID_54BF648385B2C0E501_1893539470` (2,4 km).
+- **Causa (medida ao vivo):** 3 dos 12 LivingWorldSplines têm `Car=0 Truck=0 Cart=0 Horse=1`
+  (`..._1893539470`, `..._1735953479`, `..._2143995747`). O filtro `SplineVehicleKeys` (Car/Truck)
+  as recusava; o tráfego nativo só põe cavalo nelas. "Rotas de carroça" não se aplica (outra classe,
+  `BP_Horse_Spline*`, 0 carregadas ali).
+- **Mudança:** `splineKind` classifica o spline (car/horse/none, cache `S.splineKinds`);
+  `CONFIG.AllowHorseTrails` (F12 "Trilhas de cavalo", ini `horse_trails`) aceita as trilhas só de
+  cavalo no Free Ride, em prova (`RouteProbation*`); reprovada na sessão não volta (`S.badRoutes`).
+  Padrão ligado por pedido do usuário (28/11), junto com `AllowCartRoutes`.
+- **Verificado ao vivo:** liberada à mão, 7 de 14 carros entraram na trilha em 1 min, a 22–39 km/h,
+  no nível do chão; usuário: "funcionou bem". Com o código novo: `livingworld=12`, `rota nova
+  aprovada: ..._1893539470` (11:25:02). As outras duas trilhas não foram observadas andando.
