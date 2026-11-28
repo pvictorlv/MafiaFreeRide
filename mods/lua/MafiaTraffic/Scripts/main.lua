@@ -206,7 +206,7 @@ local CONFIG = {
         { class = "/Game/Nero/Horses/Core/BP_Horse_Spline.BP_Horse_Spline_C", freeRideOnly = true, minLength = 8000, probation = true, cart = true },
         { class = "/Game/Nero/Horses/Core/BP_Horse_Spline_LW.BP_Horse_Spline_LW_C", freeRideOnly = true, minLength = 8000, probation = true, cart = true },
     },
-    AllowCartRoutes = false,             -- menu F12 "Rotas de carroça" (ini cart_routes); padrão desligado
+    AllowCartRoutes = true,              -- menu F12 "Rotas de carroça" (ini cart_routes); padrão ligado (pedido 28/11)
     -- Rotas próprias (kind="custom"): pontos no leito da rua (navmesh ou medidos à mão), sem
     -- depender de spline do jogo. Cada rota vira um ator vazio com USplineComponent (padrão do
     -- MafiaPolice) guardado no estado do mod. Vazio por padrão: a rota medida para San Celeste
@@ -230,6 +230,12 @@ local CONFIG = {
     -- Só usa splines cujo mapa Probabilities tenha peso > 0 numa destas chaves
     -- (as outras chaves são Horse, Cart, Pedestrian).
     SplineVehicleKeys = { "Car", "Truck" },
+    -- Trilhas de cavalo: LivingWorldSplines com Car/Truck/Cart = 0 e Horse > 0 (3 na NeroWorld,
+    -- medido ao vivo em 28/11). O jogo só põe cavalo nelas; com a opção F12 "Trilhas de cavalo"
+    -- (ini horse_trails) ligada, entram como rua de carro em prova (RouteProbation*). Uma delas,
+    -- ..._1893539470 (2,4 km, perto de -8800,-78000), foi aprovada ao vivo pelo usuário.
+    AllowHorseTrails = true,             -- padrão ligado (pedido 28/11); ainda passa pela prova
+    HorseTrailKeys = { "Horse" },
     BothDirections = true,               -- legado: a política agora é route.twoWay/route.oneWay
     MovementEndType = 1,                 -- EVehicleMovementEndType no fim: 0 Continue, 1 Stop
     RerouteMaxDistance = 3000,           -- no fim do caminho, procura outro spline até aqui
@@ -499,7 +505,7 @@ else
         worldName = nil,
         worldAddr = nil,
         live = nil,           -- conjuntos de endereços do tick atual (ver snapshot)
-        splineOk = {},        -- nome do ator do spline -> bool (filtro Car/Truck), cache por mapa
+        splineKinds = {},     -- nome do ator do spline -> "car"|"horse"|"none" (pesos), cache por mapa
         samples = {},         -- nome do ator da rua -> pontos amostrados, cache por mapa
     }
 end
@@ -1023,23 +1029,44 @@ end
 ---------------------------------------------------------------------------
 -- Ruas
 ---------------------------------------------------------------------------
-local function splineAllowsCars(actor)
+--- Classifica um LivingWorldSpline pelos pesos de Probabilities, com cache por nome no mapa.
+---@return string "car" (Car/Truck > 0), "horse" (só Horse > 0, trilha de cavalo) ou "none"
+local function splineKind(actor)
     local key = actor:GetFName():ToString()
-    local cached = S.splineOk[key]
+    S.splineKinds = S.splineKinds or {}
+    local cached = S.splineKinds[key]
     if cached ~= nil then return cached end
-    local allowed = false
+    local car, horse = false, false
     local ok = pcall(function()
         actor.Probabilities:ForEach(function(k, v)
             local name, weight = k:get(), v:get()
             name = type(name) == "string" and name or (name and name.ToString and name:ToString()) or tostring(name)
-            for _, want in ipairs(CONFIG.SplineVehicleKeys) do
-                if name == want and tonumber(weight) and tonumber(weight) > 0 then allowed = true end
+            local w = tonumber(weight)
+            if w and w > 0 then
+                for _, want in ipairs(CONFIG.SplineVehicleKeys) do
+                    if name == want then car = true end
+                end
+                for _, want in ipairs(CONFIG.HorseTrailKeys) do
+                    if name == want then horse = true end
+                end
             end
         end)
     end)
-    if not ok then allowed = false end
-    S.splineOk[key] = allowed
-    return allowed
+    local kind = (not ok) and "none" or (car and "car") or (horse and "horse") or "none"
+    S.splineKinds[key] = kind
+    return kind
+end
+
+--- O spline entra como rua de carro? Trilha de cavalo só com CONFIG.AllowHorseTrails.
+---@return boolean allowed, boolean horseTrail
+local function splineAllowsCars(actor)
+    local kind = splineKind(actor)
+    if kind == "car" then return true, false end
+    -- Só no Free Ride, como as outras fontes extras (em missão a trilha pode ser da missão).
+    if kind == "horse" and CONFIG.AllowHorseTrails == true and S.mode == "freeride" then
+        return true, true
+    end
+    return false, false
 end
 
 ---------------------------------------------------------------------------
@@ -1170,10 +1197,16 @@ local function refreshRoads()
     end
     for _, cpath in ipairs(CONFIG.SplineActorClasses) do
         for _, a in ipairs(actorsOfClass(cpath)) do
-            if alive(a) and splineAllowsCars(a) then
+            local allowed, horseTrail = false, false
+            if alive(a) then allowed, horseTrail = splineAllowsCars(a) end
+            local rname = allowed and nameOf(a) or nil
+            -- Trilha de cavalo reprovada na sessão (carro não andou) não volta.
+            if allowed and horseTrail and rname and S.badRoutes[rname] then allowed = false end
+            if allowed then
                 local sp = a.Spline
                 if valid(sp) then
-                    local e = { kind = "spline", road = a, roadName = nameOf(a), spline = sp }
+                    local e = { kind = "spline", road = a, roadName = rname, spline = sp,
+                        probation = horseTrail and rname ~= nil and not S.routeTested[rname] or false }
                     for k, v in pairs(routePolicy(a, sp)) do e[k] = v end
                     list[#list + 1] = e
                     nSpline = nSpline + 1
@@ -3858,7 +3891,7 @@ local function checkWorld(world)
     -- S.protected também fica de propósito: o registro (endereço -> nome + prazo) é o que
     -- autoriza a readoção/recriação no mundo novo; a guarda de nome continua valendo contra
     -- endereço reaproveitado (isProtectedVehicle).
-    S.cars, S.roads, S.roadsAt, S.splineOk, S.samples = {}, {}, -math.huge, {}, {}
+    S.cars, S.roads, S.roadsAt, S.splineKinds, S.samples = {}, {}, -math.huge, {}, {}
     S.badRoutes, S.routeTested, S.testingRoutes, S.narrowLocks = {}, {}, {}, {}
     S.routeHolders = {} -- holders do mundo anterior: a engine os destruiu; soltar sem tocar
     S.roadsSig, S.missionSubsystem, S.pausedAt, S.live, S.liveList = nil, nil, nil, nil, nil
@@ -3970,6 +4003,15 @@ local function setCartRoutes(on)
     log("menu: rotas de carroça " .. (CONFIG.AllowCartRoutes and "ligadas" or "desligadas"))
 end
 
+-- Trilhas de cavalo (LivingWorldSpline só com peso Horse): religar relê a malha no próximo tick.
+-- Desligar não remove carros já nelas; eles terminam a rota e somem como os outros.
+local function setHorseTrails(on)
+    CONFIG.AllowHorseTrails = on == true
+    saveSetting("horse_trails", CONFIG.AllowHorseTrails)
+    S.roadsAt = -math.huge
+    log("menu: trilhas de cavalo " .. (CONFIG.AllowHorseTrails and "ligadas" or "desligadas"))
+end
+
 -- Estado inicial do ini (uma vez por carregamento; um estado herdado já tem os valores).
 local function loadSettings()
     if S.settingsLoaded then return end
@@ -3992,6 +4034,7 @@ local function loadSettings()
     CONFIG.HeadlightsEnabled = bool(get("headlights", CONFIG.HeadlightsEnabled))
     CONFIG.AllowTwoWay = bool(get("two_way", CONFIG.AllowTwoWay))
     CONFIG.AllowCartRoutes = bool(get("cart_routes", CONFIG.AllowCartRoutes))
+    CONFIG.AllowHorseTrails = bool(get("horse_trails", CONFIG.AllowHorseTrails))
     S.customEnabled = bool(get("custom", true))
     S.settingsLoaded = true
 end
@@ -4065,6 +4108,9 @@ local function tryRegisterMenu()
             { id = "cart_routes", name = T("Rotas de carroça", "Cart routes"), kind = "bool",
               get = function() return CONFIG.AllowCartRoutes == true end,
               set = function(v) setCartRoutes(v) end },
+            { id = "horse_trails", name = T("Trilhas de cavalo", "Horse trails"), kind = "bool",
+              get = function() return CONFIG.AllowHorseTrails == true end,
+              set = function(v) setHorseTrails(v) end },
             { id = "custom", name = T("Rotas internas", "Custom routes"), kind = "bool",
               get = function() return S.customEnabled ~= false end,
               set = function(v) setCustom(v) end },
