@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaInteriors/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaInteriors/Scripts/main.lua. Não editar.
 -- MafiaInteriors: abre no Free Ride interiores de missão que o jogo deixa trancados.
 --
 -- Um interior fica trancado no Free Ride por duas travas (notes/interiors.md):

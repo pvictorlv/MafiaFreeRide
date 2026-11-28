@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaBodyshop/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaBodyshop/Scripts/main.lua. Não editar.
 -- MafiaBodyshop: oficina de carroceria visual.
 --
 -- O jogo NÃO tem tela nativa de customização além da garagem/loja Noesis (XAML) com lista de

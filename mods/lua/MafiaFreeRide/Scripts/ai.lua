@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaAI/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaAI/Scripts/main.lua. Não editar.
 -- MafiaAI: IA mais esperta para policiais e gangsters JÁ engajados (Fase 1).
 --
 -- Objetivo: os NPCs de Carabinieri e Bandit que JÁ estão em combate/busca com o jogador

@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaAllies/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaAllies/Scripts/main.lua. Não editar.
 -- MafiaAllies: aliados recrutáveis (a "gangue") que seguem o jogador, lutam por ele e entram no
 -- carro dele. Módulo do MafiaFreeRide (id F12 "allies").
 --

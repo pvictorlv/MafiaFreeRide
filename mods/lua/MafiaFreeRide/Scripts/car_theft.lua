@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaCarTheft/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaCarTheft/Scripts/main.lua. Não editar.
 -- MafiaCarTheft: entrar em qualquer carro e roubar carros com motorista NPC (Free Ride).
 --
 -- Fluxo ao apertar a tecla de interação perto de um carro (AH13Vehicle) com a câmera mirando nele:

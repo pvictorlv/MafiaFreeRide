@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaMapMarkers/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaMapMarkers/Scripts/main.lua. Não editar.
 -- MafiaMapMarkers: marcadores das lojas do MafiaEconomy no mapa NATIVO do jogo.
 --
 -- O MafiaEconomy desenha os marcadores só no HUD (screen space). Este módulo injeta

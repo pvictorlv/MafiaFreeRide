@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaEconomy/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaEconomy/Scripts/main.lua. Não editar.
 -- MafiaEconomy: o desmanche do Pasquali (o "Fence" do jogo) no Free Ride.
 --   * Receptador: E com um carro perto vende direto (sem painel/menu): o carro fica parado, o NPC
 --     (Pasquale) inspeciona com a animação do jogo e o pagamento/desmanche acontecem no fim.

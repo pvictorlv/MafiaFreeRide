@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaTraffic/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaTraffic/Scripts/main.lua. Não editar.
 -- MafiaTraffic: tráfego de veículos com motorista NPC no Free Ride.
 --
 -- Como funciona (detalhes, offsets e evidências ao vivo em notes/traffic.md):

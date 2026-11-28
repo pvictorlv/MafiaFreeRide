@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaPedestrians/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaPedestrians/Scripts/main.lua. Não editar.
 -- MafiaPedestrians: pedestres ambientais (civis, policiais e gangsters) andando pelas ruas.
 --
 -- Escopo desta versão (MVP, 2026-11-27):

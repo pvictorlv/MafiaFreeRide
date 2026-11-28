@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaVehicleDamage/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaVehicleDamage/Scripts/main.lua. Não editar.
 -- MafiaVehicleDamage: dano, fogo e explosão de veículos (módulo do MafiaFreeRide).
 --
 -- O jogo já tem tudo isso nativo no AH13Vehicle (verificado ao vivo, ver notes/vehicle-damage.md):

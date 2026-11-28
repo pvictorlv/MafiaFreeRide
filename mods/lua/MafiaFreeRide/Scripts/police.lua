@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaPolice/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaPolice/Scripts/main.lua. Não editar.
 -- MafiaPolice: nível de procurado (0..3) e perseguição pelos Carabinieri.
 --
 -- Como funciona (evidências, offsets e o que é suposição em notes/police.md):

@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaAmbient/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaAmbient/Scripts/main.lua. Não editar.
 -- MafiaAmbient: NPCs de cenário (puppets/crowd) como gente de verdade.
 --
 -- PROBLEMA VERIFICADO AO VIVO (mercado de San Celeste): os NPCs ambientes que não são

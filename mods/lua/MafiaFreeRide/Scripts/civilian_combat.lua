@@ -1,4 +1,4 @@
--- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaCivilianCombat/Scripts/main.lua. NÃ£o editar.
+-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/MafiaCivilianCombat/Scripts/main.lua. Não editar.
 -- MafiaCivilianCombat: armas livres, civis morrem com tiro e atropelamento, civis com medo da arma
 -- apontada, pânico com fuga, saque de civis mortos. Free Ride e (com salvaguardas) missões.
 -- Notas completas (o que foi verificado ao vivo e como): notes/civilian-combat.md (no repositório)
