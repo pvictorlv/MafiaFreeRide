@@ -171,7 +171,7 @@ local CONFIG = {
     MissionHUD = true,
     MISSION_HUD = {
         POLL_MS = 1000,          -- releitura do estado dos mods
-        RETRY_MS = 10000,        -- 2a (e última) descoberta do presenter
+        RETRY_MS = 10000,        -- base do backoff de descoberta (10/20/30/40 s)
         SUBS = true,             -- subobjetivos no HUD (F12 desliga)
         SHOW_GANG = true,
         SHOW_POLICE = true,
@@ -350,6 +350,7 @@ do
     if type(mh) == "table" then
         if mh.loop then pcall(CancelDelayedAction, mh.loop) end
         mhRestoreState(mh)
+        _G.MAFIAUI_MH_SHOWS = nil
         mh.presenter = nil
         mh.vm = nil
         mh.written = nil
@@ -894,8 +895,8 @@ end
 -- TArray.SubObjectives. Regras: pcall/valid()/usable() em tudo, FName("...") sempre para
 -- parâmetro FName, SubObjectiveID lido só por :ToString() (tostring devolve o userdata).
 --
--- Descoberta: no máximo 2 rodadas de FindAllOf por VM (inicial + 1 retry após RETRY_MS),
--- nunca no tick de 1 s. Se o presenter morrer, uma única nova descoberta.
+-- Descoberta: NotifyOnNewObject + no máximo 4 rodadas de FindAllOf (10/20/30/40 s),
+-- nunca busca periódica no tick. Se o presenter morrer, o backoff recomeça.
 -- Gate: texto principal não vazio que não seja o nosso = missão; qualquer subobjetivo
 -- NATIVO (ID sem o prefixo) = missão. Nesse caso ficamos passivos e escondemos os nossos
 -- subs, sem escrever. Entradas com o prefixo são sempre nossas (inclusive sobras de
@@ -993,23 +994,38 @@ local function mhFindOnce()
     return nil
 end
 
+-- Adota um presenter ja existente (busca ou NotifyOnNewObject) e zera o backoff.
+local function mhAdopt(p, vm)
+    if not usable(p) then return false end
+    if not usable(vm) then
+        local ok, v = pcall(function() return p.BaseViewModel end)
+        if ok and usable(v) then vm = v end
+    end
+    if not usable(vm) then return false end
+    local mh = S.mh
+    if type(mh) ~= "table" then return false end
+    mh.presenter, mh.vm = p, vm
+    mh.findTries, mh.nextFindAt = 0, 0
+    mh.lostLogged = nil
+    mh.saved, mh.written, mh.key = nil, nil, nil
+    mh.passive, mh.passiveLogged = false, nil
+    log("MissionHUD: presenter vivo: " .. tostring(mhName(p)))
+    return true
+end
+
 local function mhDiscover(mh)
-    if (tonumber(mh.findTries) or 0) >= 2 then return false end
+    local base = tonumber(CONFIG.MISSION_HUD.RETRY_MS) or 10000
+    local tries = tonumber(mh.findTries) or 0
+    -- 4 rodadas espaçadas (10/20/30/40 s): o presenter pode nascer depois do mod.
+    if tries >= 4 then return false end
     local now = mhNowMs()
     if now < (tonumber(mh.nextFindAt) or 0) then return false end
     if not safeWorld() then return false end
     local p, vm = mhFindOnce()
-    mh.findTries = (tonumber(mh.findTries) or 0) + 1
-    local retry = tonumber(CONFIG.MISSION_HUD.RETRY_MS) or 10000
+    mh.findTries = tries + 1
+    local retry = base * mh.findTries
     mh.nextFindAt = now + retry
-    if p and vm then
-        mh.presenter, mh.vm = p, vm
-        mh.findTries = 0
-        mh.nextFindAt = 0
-        mh.lostLogged = nil
-        log("MissionHUD: presenter vivo: " .. tostring(mhName(p)))
-        return true
-    end
+    if p and vm then return mhAdopt(p, vm) end
     if mh.findTries == 1 then
         log("MissionHUD: presenter ausente; nova tentativa em " .. tostring(retry) .. " ms")
     end
@@ -1027,7 +1043,7 @@ local function mhEnsure(mh)
         mh.key = nil
         mh.passive = false
         mh.passiveLogged = nil
-        mh.findTries = 1
+        mh.findTries = 0
         mh.nextFindAt = 0
         if not mh.lostLogged then
             mh.lostLogged = true
@@ -1035,6 +1051,22 @@ local function mhEnsure(mh)
         end
     end
     return mhDiscover(mh)
+end
+
+-- O presenter pode ser criado depois do mod (carregamento do mundo). A notificacao
+-- adota o objeto novo; a busca limitada cobre o caso de ele ja existir.
+local function mhRegisterNotify()
+    if _G.MAFIAUI_MH_NOTIFY then return end
+    if type(NotifyOnNewObject) ~= "function" then return end
+    _G.MAFIAUI_MH_NOTIFY = true
+    local ok, err = pcall(NotifyOnNewObject, "BP_ObjectiveTextPresenter_C", function(obj)
+        local st = rawget(_G, "MAFIAUI_S")
+        local mh = type(st) == "table" and st.mh or nil
+        if type(mh) == "table" and not usable(mh.presenter) then
+            pcall(mhAdopt, obj, nil)
+        end
+    end)
+    if not ok then log("MissionHUD: NotifyOnNewObject falhou: " .. tostring(err)) end
 end
 
 -- FName do SubObjectiveID -> string. Só :ToString(); tostring() devolve o userdata.
@@ -1288,7 +1320,7 @@ local function mhBuildPlan(gang, police)
         end
         while #subs > max do table.remove(subs) end
     end
-    return { main = main, subs = subs }
+    return { main = main, mainKind = mainKind, subs = subs }
 end
 
 local function mhWriteMain(mh, text)
@@ -1354,6 +1386,7 @@ end
 
 local function mhEnterPassive(mh)
     if mh.passive == true then return end
+    _G.MAFIAUI_MH_SHOWS = nil
     -- Se o texto atual ainda é o nosso (o jogo só acrescentou um subobjetivo, por
     -- exemplo), devolve o estado salvo; se o jogo já escreveu por cima, não toca.
     local ours = false
@@ -1399,6 +1432,7 @@ local function mhApply(mh, force)
 
     if plan == nil then
         -- Sem dado dos mods: restaura o estado salvo e não escreve mais até mudar.
+        _G.MAFIAUI_MH_SHOWS = nil
         if not force and mh.key == false then
             mhHideSubs(mh)
             return true
@@ -1442,6 +1476,16 @@ local function mhApply(mh, force)
     if not mhWriteMain(mh, plan.main) then return false end
     mh.key = key
     mhApplySubs(mh, plan.subs)
+    -- As HUDs antigas (MafiaAllies/MafiaPolice) escondem só a parte que o HUD nativo
+    -- esta mostrando; nil = nenhuma supressao (missao/passivo/sem dado).
+    local shows = { gang = false, police = false }
+    if plan.mainKind == "gang" then shows.gang = true
+    elseif plan.mainKind == "police" then shows.police = true end
+    for _, spec in ipairs(plan.subs) do
+        if spec.kind == "gang" then shows.gang = true
+        elseif spec.kind == "police" then shows.police = true end
+    end
+    _G.MAFIAUI_MH_SHOWS = shows
     return true
 end
 
@@ -1491,6 +1535,7 @@ local function mhStopLoop(mh)
 end
 
 local function mhRestoreNow(mh)
+    _G.MAFIAUI_MH_SHOWS = nil
     if usable(mh.vm) then
         mhRestoreState(mh)
         mhNotify(mh.vm, "MainObjectiveText")
@@ -2167,8 +2212,9 @@ do
     end
 end
 
--- HUD de missão: se o ini pediu, começa junto com o mod. A descoberta do presenter é
--- limitada (rodada inicial + 1 retry) e roda dentro do game thread.
+-- HUD de missão: registra a notificação do presenter (pode nascer depois do mod) e, se o
+-- ini pediu, começa junto com o mod. A descoberta é limitada (4 rodadas) e roda no game thread.
+mhRegisterNotify()
 if CONFIG.MissionHUD and CONFIG.Enabled then mhStart() end
 
 ---------------------------------------------------------------------------

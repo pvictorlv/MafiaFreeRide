@@ -2479,6 +2479,10 @@ local function hudUpdate(ctx)
     local h = S.hud
     if not (type(h) == "table" and valid(h.widget)) then return end
     pcall(function() h.widget:SetVisibility(CONFIG.HudHitTestInvisible) end)
+    -- O MissionHUD nativo mostra a linha GANGUE; esconde so a linha antiga e mantem
+    -- os rotulos "ALIADO n" acima da cabeca.
+    local mhShows = rawget(_G, "MAFIAUI_MH_SHOWS")
+    local nativeGang = type(mhShows) == "table" and mhShows.gang == true
 
     local pc = ctx.pc
     local viewW, viewH = nil, nil
@@ -2549,9 +2553,14 @@ local function hudUpdate(ctx)
     end
 
     if valid(h.title) then
-        local text = string.format(T("GANGUE %d/%d", "GANG %d/%d"), gangSize(), CONFIG.MaxGang)
-        if #names > 0 then text = text .. " · " .. table.concat(names, ", ") end
-        pcall(function() h.title:SetText(FText(text)) end)
+        if nativeGang then
+            pcall(function() h.title:SetVisibility(CONFIG.HudMarkerHidden) end)
+        else
+            local text = string.format(T("GANGUE %d/%d", "GANG %d/%d"), gangSize(), CONFIG.MaxGang)
+            if #names > 0 then text = text .. " · " .. table.concat(names, ", ") end
+            pcall(function() h.title:SetText(FText(text)) end)
+            pcall(function() h.title:SetVisibility(CONFIG.HudMarkerVisible) end)
+        end
     end
 end
 

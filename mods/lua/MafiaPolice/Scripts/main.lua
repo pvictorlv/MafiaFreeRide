@@ -2365,6 +2365,18 @@ end
 
 hudRefresh = function(force)
     if not CONFIG.Hud then S.nativeAlertKey = nil; return end
+    -- O MissionHUD nativo mostra o procurado; esconde a HUD antiga enquanto ele manda.
+    local mhShows = rawget(_G, "MAFIAUI_MH_SHOWS")
+    if type(mhShows) == "table" and mhShows.police == true then
+        local h = S.hud
+        if valid(h.widget) and h.shown then
+            pcall(function() h.widget:SetVisibility(1) end)
+            h.shown = false
+            h.lastLevel, h.lastStatus = "", ""
+        end
+        S.nativeAlertKey = nil
+        return
+    end
     if S.level <= 0 then
         local h = S.hud
         if valid(h.widget) and h.shown then pcall(function() h.widget:SetVisibility(1) end); h.shown = false; h.lastLevel, h.lastStatus = "", "" end

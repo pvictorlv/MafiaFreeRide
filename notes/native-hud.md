@@ -1,10 +1,11 @@
 # HUD de missão nativo (MissionHUD)
 
-Status: implementado dentro do `MafiaUI` e exercitado ao vivo em 28/11 (texto principal e
-subobjetivo renderizados na tela; composição do módulo provada com dados simulados).
+Status: implementado no `MafiaUI` e provado ao vivo em 28/11 (texto/sub na tela, composição
+com dado real da gangue/polícia, gate passivo e supressão das HUDs antigas). O teste real
+achou dois problemas, corrigidos: (1) a descoberta desistia no boot; (2) as HUDs antigas
+duplicavam as linhas. A v0.1.0 saiu antes dos fixes (v0.1.1/pre-release pendente).
 Default no fonte: **ligado com sub** (`CONFIG.MissionHUD = true`, `SUBS = true`); F12
-desliga. Build rodado pela sessão de tradução: `ui.lua` regenerado e sincronizado com o
-fonte (hash idêntico), com 17 strings pt/en via `T(pt,en)`.
+desliga. Build com os fixes refeito e `ui.lua`/`allies.lua`/`police.lua` sincronizados.
 
 ## Pedido e decisão
 
@@ -52,9 +53,9 @@ Presenter vivo: `BP_ObjectiveTextPresenter_C` dentro de `BP_GameUI_C`; VM
 - `CONFIG.MissionHUD` (bool) e `CONFIG.MISSION_HUD`:
   `POLL_MS=1000`, `RETRY_MS=10000`, `SUBS=true`, `SHOW_GANG=true`, `SHOW_POLICE=true`,
   `MAX_SUBS=2`, `SUB_PREFIX="MafiaNativeHUD_"`.
-- **Descoberta**: `BP_ObjectiveTextPresenter_C` / `ObjectiveTextPresenter`, no máximo 2
-  rodadas de `FindAllOf` por VM (inicial + 1 retry); nunca busca periódica no tick. Se o
-  presenter morre, uma única nova descoberta.
+- **Descoberta**: `NotifyOnNewObject` do `BP_ObjectiveTextPresenter_C` + até 4 rodadas de
+  `FindAllOf` espaçadas (10/20/30/40 s). O presenter nasce depois do mod; se ele morrer, o
+  backoff recomeça. Nunca busca periódica no tick.
 - **Gate**: texto principal não vazio e diferente do nosso = missão; qualquer
   `USubObjectiveData` com ID sem o prefixo = missão. Nesse caso o módulo fica passivo,
   esconde os nossos subs e não escreve; se o texto atual ainda for o nosso, restaura o
@@ -87,6 +88,14 @@ Presenter vivo: `BP_ObjectiveTextPresenter_C` dentro de `BP_GameUI_C`; VM
   `bSubObjectiveVisibility` e reafirma.
 - Modo passivo deixava o nosso texto na tela se o jogo só acrescentasse um sub; agora
   restaura o estado salvo quando o texto atual ainda é o nosso.
+- **Descoberta desistia cedo no boot**: as 2 tentativas aconteciam antes de o HUD existir;
+  `presenter/vm` ficavam nil e o módulo não escrevia nunca. Corrigido com
+  `NotifyOnNewObject` + 4 tentativas; verificado ao vivo com a gangue real
+  (`GANG 3/3 · Bruno, Turi, Salvatore`; "GANG" era o override do teste i18n do peer).
+- **HUDs antigas duplicavam as linhas**: `MafiaAllies` mostrava `GANGUE n/3` e `MafiaPolice`
+  o bloco do procurado junto do MissionHUD. Corrigido com `_G.MAFIAUI_MH_SHOWS`
+  (`gang`/`police`): a linha `h.title` da gangue e a HUD do procurado escondem enquanto o
+  MissionHUD mostra a mesma informação; os rótulos "ALIADO n" continuam.
 
 ## Teste ao vivo do módulo
 
@@ -100,23 +109,47 @@ Presenter vivo: `BP_ObjectiveTextPresenter_C` dentro de `BP_GameUI_C`; VM
   (`PROCURADO III · VISTO`, visível). Confirmação visual do usuário ("sim vi").
 - Restore automático: funções originais só são devolvidas se ainda forem as falsas;
   `SUBS` volta ao valor anterior e `SetEnabled(false)` restaura o VM.
-- O jogo foi fechado ao fim da sessão; a simulação não persistiu (processo encerrado), então
-  não há função `Status` falsa viva. A próxima abertura usa o bundle antigo até o build.
+- **Dado real (processo novo, 28/11)**: `MafiaAllies.CallGang()` → gang 3/3
+  (Bruno, Turi, Salvatore); o módulo escreveu `GANG 3/3 · ...` e a polícia nível 1–3 como
+  sub (`subs=1`). Gate: `MainObjectiveText="OBJETIVO NATIVO (teste)"` → `passive=true`,
+  texto nativo preservado, `written=nil`; restore vazio → `passive=false` e a linha real
+  volta. Limpeza: `DismissAll`/`SetLevel(0)`/`ClearAll`; gang 0/polícia 0 e a linha some.
+- **Duplicata (28/11)**: com gang 3/3 e polícia 3/`search`, o MissionHUD mostrou
+  `GANG 3/3 · Nino, Vito, Bruno` + `PROCURADO III`; as HUDs antigas ficaram escondidas
+  (título da gangue `vis=1`; HUD do procurado `shown=false`, `vis=1`). Os rótulos
+  "ALIADO n" continuaram. Usuário confirmou.
+- O jogo da simulação foi fechado pelo crash do probe de tráfego no canal x (não do
+  MissionHUD; ver `production/qa/evidence/crash-2026-11-28-1106/`). O teste real foi feito
+  num processo novo, com o bundle da main.
+
+## Supressão das HUDs antigas (28/11)
+
+- O `MissionHUD` publica `_G.MAFIAUI_MH_SHOWS = { gang = bool, police = bool }` quando
+  escreve a linha; nil em passivo/sem dado/desligado.
+- `MafiaAllies`: quando `shows.gang`, esconde só `h.title` (linha GANGUE); os rótulos
+  "ALIADO n" (`h.markers`) continuam. O F12 `hud` do módulo continua valendo.
+- `MafiaPolice`: quando `shows.police`, esconde a HUD antiga do procurado; ela volta quando
+  o MissionHUD está passivo/desligado.
+- O F12 das HUDs antigas continua; para vê-las com o MissionHUD no comando, desligue o
+  MissionHUD ou o `SHOW_GANG`/`SHOW_POLICE` correspondente.
 
 ## Pendências e limitações
 
-- Visual com dado real (polícia/gangue de verdade) ainda não observado; a composição foi
-  provada com a simulação e a leitura real de `Status()` funciona.
-- Gate passivo com uma missão real não testado.
+- Teste de descoberta no **boot** com os fixes (reinício) pendente; o hot-load validou
+  composição, gate e supressão.
+- Sub-gate nativo (um sub sem prefixo) não testado ao vivo; o main-gate foi.
+- v0.1.0 público saiu sem os fixes; precisa v0.1.1 ou marcar pre-release.
 - `SUBS` default true; F12 desliga.
-- Build rodado pela sessão de tradução (pwsh); `ui.lua` sincronizado byte a byte com o fonte
-  e o `luaparser` aceitou os dois. Tradução pt/en aplicada com o helper `T` (17 strings).
+- Build com os fixes refeito (pwsh); `ui.lua`/`allies.lua`/`police.lua` sincronizados byte a
+  byte e `luaparser` OK. Tradução pt/en aplicada com o helper `T` (17 strings).
 - O `MissionHUD` NÃO é o caminho `CONFIG.NativeUI` (Noesis cru, crash de 27/11); não criar
   `UNoesisInstance` aqui.
 
 ## Arquivos
 
 - `mods/lua/MafiaUI/Scripts/main.lua` — bloco MissionHUD, config/F12/API, teardown.
+- `mods/lua/MafiaAllies/Scripts/main.lua` — esconde a linha GANGUE quando o MissionHUD a mostra.
+- `mods/lua/MafiaPolice/Scripts/main.lua` — esconde a HUD antiga do procurado no mesmo caso.
 - `production/qa/live/native_hud_probe.lua` — sonda (Find/Read/Lib/Write/SubTest/Restore/
   ModuleOn/ModuleOff/ModuleStatus).
 - `notes/native-hud.md` — esta nota.
