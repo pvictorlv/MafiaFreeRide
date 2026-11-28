@@ -124,9 +124,9 @@ local CONFIG = {
             anchor = { X = 269, Y = -55570, Z = 15432 },
             -- Ponto da interação nativa (Interaction do BP_Garage_C, alcance 200 cm), 2026-11-28.
             pos = { X = 263, Y = -55558, Z = 15573 },
-            -- Rua verificada em 2026-11-26 (LivingWorldSpline, ~60 m da garagem; o carro assentou
-            -- sem dano). A RECALIBRAR ao vivo: um ponto mais perto da porta (MarkHere("enzo")).
-            spawn = { X = -5871, Y = -54571, Z = 15424, Yaw = -125 },
+            -- Escolhido pelo usuário ao vivo (2026-11-28 20:2x): onde o personagem estava, em frente
+            -- à garagem; Z = pés do jogador (cápsula 15527 - ~90) + folga; yaw = direção dele.
+            spawn = { X = -166, Y = -56002, Z = 15460, Yaw = -62 },
             promptRadius = 1000, storeRadius = 2500,
         },
         {
@@ -2016,8 +2016,9 @@ local function tickPrompt(ppos, pv)
     end
     local g, d = L.nearestGarage(ppos, avail)
     if not (g and d <= (g.promptRadius or 1000)) then return hidePrompt() end
-    -- na garagem do Enzo a pé, a tecla secundária nativa do jogo faz o papel do aviso
-    if g.native and nativeActive() then return hidePrompt() end
+    -- Também no Enzo o aviso G aparece: ao vivo (2026-11-28) a garagem nativa usa um aviso próprio
+    -- que só desenha a ação principal, então a secundária nativa funciona mas fica invisível.
+    -- Ela continua ligada como atalho extra (onNativeSecondary).
     showPrompt(g, "list")
 end
 
