@@ -19,7 +19,9 @@ $modules = [ordered]@{
     'economy'         = 'MafiaEconomy'
     'map_markers'     = 'MafiaMapMarkers'
     'bodyshop'        = 'MafiaBodyshop'
+    'garage'          = 'MafiaGarage'
     'interiors'       = 'MafiaInteriors'
+    'jobs'            = 'MafiaJobs'
     'menu'            = 'MafiaMenu'
 }
 foreach ($entry in $modules.GetEnumerator()) {

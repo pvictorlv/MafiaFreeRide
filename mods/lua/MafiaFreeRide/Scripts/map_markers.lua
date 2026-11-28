@@ -106,9 +106,27 @@ local CONFIG = {
     SHOP_DESCRIPTIONS = {
         dealer = T("Compre carros", "Buy cars"),
         workshop = T("Reparo, combustível e pintura", "Repairs, fuel and paint"),
-        fence_pasquali = T("Venda carros roubados; o Fence inspeciona e paga.", "Sell stolen cars; the Fence inspects and pays."),
+        fence_pasquali = T("Venda carros roubados; o Fence inspeciona e paga. Pasquale também oferece entregas.", "Sell stolen cars; the Fence inspects and pays. Pasquale also offers delivery jobs."),
         fence_valley = T("Venda carros roubados", "Sell stolen cars"),
         fence_port = T("Venda carros roubados", "Sell stolen cars"),
+        -- Marcadores fixos de trabalho (MafiaJobs, contrato Fatia A): ids job_<chave>.
+        job_taxi_stand = T("Ponto de táxi", "Taxi stand"),
+        job_contact_deliveries = T("Contato: entregas", "Contact: deliveries"),
+        job_contact_collections = T("Contato: cobranças", "Contact: collections"),
+        job_contact_contracts = T("Contato: contratos", "Contact: contracts"),
+    },
+    -- Seção [jobs_markers] do config.ini: chave = "X,Y,Z" em cm; vazio/ausente = sem marcador.
+    JOB_MARKER_SECTION = "jobs_markers",
+    JOB_MARKER_KEYS = { "taxi_stand", "contact_deliveries", "contact_collections", "contact_contracts" },
+    -- Padrões quando o config.ini não define a chave. taxi_stand: rua da garagem de San Celeste,
+    -- onde a sonda de 2026-11-28 assentou um táxi nivelado (notes/jobs-probes.md, build 24975580).
+    -- Contatos de cobrança/contratos ficam sem padrão até as Fatias B/C existirem.
+    JOB_MARKER_DEFAULTS = { taxi_stand = "-7843,-57825,15567" },
+    JOB_DESCRIPTIONS = {
+        job_taxi_stand = T("Pegue um táxi aqui e faça corridas", "Take a taxi here and drive fares"),
+        job_contact_deliveries = T("Trabalhos de entrega de carga", "Cargo delivery jobs"),
+        job_contact_collections = T("Trabalhos de cobrança", "Debt collection jobs"),
+        job_contact_contracts = T("Trabalhos por contrato", "Contract jobs"),
     },
 }
 -- Campos traduzidos de CONFIG trocam de idioma junto com o jogo (MFR.relocalize).
@@ -609,8 +627,9 @@ local function setIcon(icon, shop, pos, title, desc)
     return ok
 end
 
--- Lojas do mapa: MafiaEconomy.Shops + oficinas cadastradas no MafiaBodyshop (se carregado).
--- A lista é lida a cada tick (2 s), então o MafiaBodyshop pode carregar depois deste módulo.
+-- Lojas do mapa: MafiaEconomy.Shops + oficinas do MafiaBodyshop + garagens verificadas da
+-- MafiaGarage (cada uma se carregada).
+-- A lista é lida a cada tick (2 s), então esses módulos podem carregar depois deste.
 -- A forma esperada de cada entrada é a mesma das lojas da economia:
 --   { id, name, desc, loc = { X, Y, Z }, rot? }
 local function shopList()
@@ -619,22 +638,55 @@ local function shopList()
     if type(eco) == "table" and type(eco.Shops) == "table" then
         for _, s in ipairs(eco.Shops) do out[#out + 1] = s end
     end
-    local bs = rawget(_G, "MafiaBodyshop")
-    if type(bs) == "table" and type(bs.Shops) == "function" then
-        local ok, list = pcall(bs.Shops)
-        if ok and type(list) == "table" then
-            for _, s in ipairs(list) do out[#out + 1] = s end
+    for _, name in ipairs({ "MafiaBodyshop", "MafiaGarage" }) do
+        local api = rawget(_G, name)
+        if type(api) == "table" and type(api.Shops) == "function" then
+            local ok, list = pcall(api.Shops)
+            if ok and type(list) == "table" then
+                for _, s in ipairs(list) do out[#out + 1] = s end
+            end
         end
     end
+    -- Marcadores fixos de trabalho: mesma injeção estática das lojas (findOurIcon por id).
+    for _, m in ipairs(S.jobMarkers or {}) do out[#out + 1] = m end
     if #out == 0 then return nil end
     return out
+end
+
+-- Pura (testável): "X,Y,Z" -> {X,Y,Z} em números; nil se vazio ou malformado.
+local function parseJobMarker(raw)
+    if type(raw) ~= "string" then return nil end
+    local x, y, z = raw:match("^%s*(-?[%d%.]+)%s*,%s*(-?[%d%.]+)%s*,%s*(-?[%d%.]+)%s*$")
+    x, y, z = tonumber(x), tonumber(y), tonumber(z)
+    if not (x and y and z) then return nil end
+    return { X = x, Y = y, Z = z }
+end
+
+-- Lidos uma vez no load (o config.ini é relido no reinício do jogo, como o resto do módulo).
+S.jobMarkers = {}
+do
+    local bus = rawget(_G, "MFR")
+    if type(bus) == "table" and type(bus.getSetting) == "function" then
+        for _, key in ipairs(CONFIG.JOB_MARKER_KEYS) do
+            local ok, raw = pcall(bus.getSetting, CONFIG.JOB_MARKER_SECTION, key,
+                CONFIG.JOB_MARKER_DEFAULTS[key] or "")
+            local loc = ok and parseJobMarker(raw) or nil
+            if loc then
+                S.jobMarkers[#S.jobMarkers + 1] = { id = "job_" .. key, loc = loc }
+            elseif ok and type(raw) == "string" and raw:match("%S") then
+                log("[jobs_markers] " .. key .. " inválido (use X,Y,Z em cm): " .. raw)
+            end
+        end
+        if #S.jobMarkers > 0 then log("marcadores de trabalho: " .. #S.jobMarkers) end
+    end
 end
 
 local function shopTitle(shop)
     return CONFIG.SHOP_TITLES[shop.id] or shop.name or shop.id
 end
 local function shopDesc(shop)
-    return CONFIG.SHOP_DESCRIPTIONS[shop.id] or shop.desc or T("Loja", "Shop")
+    return CONFIG.SHOP_DESCRIPTIONS[shop.id] or CONFIG.JOB_DESCRIPTIONS[shop.id] or shop.desc
+        or T("Loja", "Shop")
 end
 
 -- Garante os ícones no array (cache ou data model). Não Remove nada do jogo:

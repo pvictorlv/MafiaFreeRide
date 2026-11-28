@@ -1107,3 +1107,23 @@ O crash `luaH_getshortstr` -> `convert_struct_to_lua_table` (dump
 - **Verificado ao vivo:** liberada à mão, 7 de 14 carros entraram na trilha em 1 min, a 22–39 km/h,
   no nível do chão; usuário: "funcionou bem". Com o código novo: `livingworld=12`, `rota nova
   aprovada: ..._1893539470` (11:25:02). As outras duas trilhas não foram observadas andando.
+
+## API e táxis do contrato Fatia A (2026-11-28)
+
+- `_G.MafiaTraffic.GetRoadSamples()` (`main.lua`, `getRoadSamples`): **cópia** dos pontos de
+  `S.samples` como array de `{X,Y,Z}` em cm, só números. `{}` antes do primeiro spawn e logo após
+  uma troca de mundo (o cache é por mapa e só cobre ruas já avaliadas pelo spawn). Não toca UObject:
+  seguro em callback do barramento.
+- Táxis raros: `[traffic] taxi_chance` (padrão `0.03`, cortado em 0..1; `0` desliga e nem carrega a
+  classe). `CONFIG.TaxiClass = /Game/Nero/Vehicles/ShubertSix/BP_ShubertSixTaxi.BP_ShubertSixTaxi_C`.
+  - A classe é carregada uma vez por ligamento do tráfego (`preloadTaxi`, na transição para ligado)
+    por `resolve` (LoadAsset + fixação no `MafiaTraffic_Pin`); falha desliga táxis até religar.
+    O spawn só lê `S.resolved` (sem LoadAsset no tick). `unpinAll` esquece a classe com as outras.
+  - `trySpawnOne` sorteia (`rollTaxi`); táxi = `World:SpawnActor` da classe (receita de
+    `notes/garage.md:66-70`), tags `MafiaTraffic` + `MafiaTrafficTaxi`, escondido até a rota, e
+    `bStartEngineOnEntry = true`. Entra no ciclo normal em `spawning` já com `vehicle` (sem
+    `vehSpawner`): motorista pelo spawner de NPC + `EnterSeat`, igual aos outros carros. Se o
+    SpawnActor falhar, nasce um carro comum no mesmo ponto.
+  - **Não verificado ao vivo:** se a IA do táxi criado por SpawnActor aceita `FollowSplinePath` como
+    os carros de spawner. Falha cai nos timeouts existentes (`motorista não sentou`, `parado`).
+    Para desligar sem código: `taxi_chance=0`.

@@ -1381,6 +1381,13 @@ end
 
 local function onKey(name)
     if name == "e" then
+        -- O contato de Entregas do MafiaJobs fica ao lado do Pasquale: com o jogador a pé junto
+        -- dele (e sem carro vazio perto), o E é do contato, não do desmanche.
+        local jobs = rawget(_G, "MafiaJobs")
+        if type(jobs) == "table" and type(jobs.ClaimsInteract) == "function" then
+            local okc, claimed = pcall(jobs.ClaimsInteract)
+            if okc and claimed then return end
+        end
         local pawn = getPlayer()
         if not pawn or not isActive(pawn) then return end
         local ok, ploc = pcall(function() return pawn:K2_GetActorLocation() end)

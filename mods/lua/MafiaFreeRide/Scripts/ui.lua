@@ -18,8 +18,9 @@
 --   StylePanel(borderOuImage, kind?) -> cor de fundo nativa. kinds: "panel", "panelSolid",
 --       "scrim", "selected", "button", "line", "danger", "toast" (transparente) ou uma tabela
 --       {R,G,B,A}. Não monta FSlateBrush: só usa SetBrushColor/SetColorAndOpacity.
---   Prompt(text, key?)            -> prompt de interação nativo (tecla + texto MAIÚSCULO),
---                                    discreto, sem caixa; Prompt(nil) esconde.
+--   Prompt(text, key?, owner?)    -> prompt de interação nativo (tecla + texto MAIÚSCULO),
+--                                    discreto, sem caixa; Prompt(nil, nil, owner) esconde a linha
+--                                    do dono. Donos diferentes empilham (até 3 linhas).
 --   Toast(text, seconds?, kind?)  -> aviso à direita, 22px, sombra, sem painel. kinds:
 --                                    "loot"/"info" (branco), "money" (amarelo), "success" (verde),
 --                                    "warn" (vermelho).
@@ -102,7 +103,9 @@ local CONFIG = {
     UseNativeFont = true,
     FONT_PATHS = {
         body = "/Game/Nero/NeroUI/Fonts/Clarika/Clarika.Clarika",
-        title = "/Game/Nero/NeroUI/Fonts/Accia/acciamoderato-extrabold.acciamoderato-extrabold",
+        -- Grand Cru S = fonte de título do jogo (notes/ui-native-impl.md); fonte composta como a
+        -- Clarika. Se for só uma face, fontObject cai para a Clarika (título nunca fica vazio).
+        title = "/Game/Nero/NeroUI/Fonts/GrandCru/GrandCru.GrandCru",
     },
 
     -- Tamanhos nativos (FontsResources.xaml): T1=28, T2=25, T3=23, Body=20, ButtonPrompt=20.
@@ -291,7 +294,6 @@ end
 S.classes = S.classes or {}
 S.fonts = S.fonts or {}
 S.fontPinned = S.fontPinned or {} -- nome -> true: asset já está no UObjectLibrary do RootSet
-S.prompt = S.prompt or {}
 S.toast = S.toast or {}
 S.confirm = nil
 S.native = S.native or {}      -- widgets Noesis por tipo (wanted/prompt/loot)
@@ -743,14 +745,14 @@ local function NativeAlert(level, status, text)
     pcall(function() vm:SetCurrentTrespassState(0) end) -- TrespassState.None
     local token = {}
     ent.alertToken = token
-    ExecuteWithDelay(50, function()
-        ExecuteInGameThread(function()
-            local cur = S.native and S.native.wanted
-            if cur == ent and ent.alertToken == token and usable(ent.vm) then
-                local ok2 = pcall(function() ent.vm:SetCurrentTrespassState(2) end)
-                if not ok2 then pcall(function() ent.vm.CurrentTrespassState = 2 end) end
-            end
-        end)
+    -- Timer do game thread: ExecuteWithDelay roda o callback na thread async do mod e corrompia
+    -- o heap Lua compartilhado (crash 2026-11-28 18:22, ver notes/crash-2026-11-28-1822.md).
+    ExecuteInGameThreadWithDelay(50, function()
+        local cur = S.native and S.native.wanted
+        if cur == ent and ent.alertToken == token and usable(ent.vm) then
+            local ok2 = pcall(function() ent.vm:SetCurrentTrespassState(2) end)
+            if not ok2 then pcall(function() ent.vm.CurrentTrespassState = 2 end) end
+        end
     end)
     return true
 end
@@ -863,29 +865,24 @@ local function NativeLoot(text, lootType)
         log("native loot: " .. tostring(err))
         return false
     end
-    ExecuteWithDelay(100, function()
-        ExecuteInGameThread(function()
-            if usable(data) then pcall(function() data.LootingTextInAnim = true end) end
-        end)
+    -- Timers do game thread (nunca ExecuteWithDelay: thread async, ver NativeAlert).
+    ExecuteInGameThreadWithDelay(100, function()
+        if usable(data) then pcall(function() data.LootingTextInAnim = true end) end
     end)
-    ExecuteWithDelay(math.floor((tonumber(CONFIG.NATIVE.LOOT_SECONDS) or 3) * 1000), function()
-        ExecuteInGameThread(function()
-            if usable(data) then pcall(function() data.LootingTextOutAnim = true end) end
-        end)
+    ExecuteInGameThreadWithDelay(math.floor((tonumber(CONFIG.NATIVE.LOOT_SECONDS) or 3) * 1000), function()
+        if usable(data) then pcall(function() data.LootingTextOutAnim = true end) end
     end)
     -- Rede de segurança: no fim do fade o presenter nativo chama a UFUNCTION do próprio dado
     -- (AfterLootItemOutAnimCompleted) para removê-lo de LootItems. Se já rodou, é no-op; se esta
     -- versão não remover, o item é apagado/ocultado para não ficar lixo visível na lista.
-    ExecuteWithDelay(math.floor(((tonumber(CONFIG.NATIVE.LOOT_SECONDS) or 3) + 1) * 1000), function()
-        ExecuteInGameThread(function()
-            if not usable(data) then return end
-            local okDone = pcall(function() data:AfterLootItemOutAnimCompleted() end)
-            if not okDone then
-                pcall(function() data.LootItem_Text = FText("") end)
-                pcall(function() data.LootType = 0 end) -- ELootType.None: sem ícone
-                pcall(function() data.LootingTextOutAnim = true end)
-            end
-        end)
+    ExecuteInGameThreadWithDelay(math.floor(((tonumber(CONFIG.NATIVE.LOOT_SECONDS) or 3) + 1) * 1000), function()
+        if not usable(data) then return end
+        local okDone = pcall(function() data:AfterLootItemOutAnimCompleted() end)
+        if not okDone then
+            pcall(function() data.LootItem_Text = FText("") end)
+            pcall(function() data.LootType = 0 end) -- ELootType.None: sem ícone
+            pcall(function() data.LootingTextOutAnim = true end)
+        end
     end)
     return true
 end
@@ -1070,15 +1067,12 @@ end
 local function mhRegisterNotify()
     if _G.MAFIAUI_MH_NOTIFY then return end
     if type(NotifyOnNewObject) ~= "function" then return end
+    -- Desativado (28/11): o UE4SS exige o caminho completo da classe e o nome curto do BP sempre
+    -- falhou na carga, então este gancho nunca rodou; o presenter é achado pela descoberta com
+    -- backoff (mhDiscover, 10/20/30/40 s), comprovada ao vivo. Ligar com o caminho nativo
+    -- ("/Script/NeroUI.ObjectiveTextPresenter") seria comportamento novo num callback de
+    -- construção (thread e estado do objeto não verificados): fica de fora até um teste próprio.
     _G.MAFIAUI_MH_NOTIFY = true
-    local ok, err = pcall(NotifyOnNewObject, "BP_ObjectiveTextPresenter_C", function(obj)
-        local st = rawget(_G, "MAFIAUI_S")
-        local mh = type(st) == "table" and st.mh or nil
-        if type(mh) == "table" and not usable(mh.presenter) then
-            pcall(mhAdopt, obj, nil)
-        end
-    end)
-    if not ok then log("MissionHUD: NotifyOnNewObject falhou: " .. tostring(err)) end
 end
 
 -- FName do SubObjectiveID -> string. Só :ToString(); tostring() devolve o userdata.
@@ -1310,9 +1304,25 @@ end
 
 -- Principal: gangue (SHOW_GANG) e depois polícia (SHOW_POLICE); a outra vira sub se SUBS.
 -- Slots fixos: 1 = polícia, 2 = gangue (id prefixo..slot).
-local function mhBuildPlan(gang, police)
+-- Objetivo de outro mod (SetObjective, contrato Fatia A): ganha o texto principal; o subtítulo
+-- é o slot 1 (sempre, mesmo com SUBS desligado) e polícia/gangue seguem como subs se couber.
+local function mhBuildPlan(gang, police, objective)
     local showGang = (CONFIG.MISSION_HUD.SHOW_GANG == true) and gang ~= nil
     local showPolice = (CONFIG.MISSION_HUD.SHOW_POLICE == true) and police ~= nil
+    if type(objective) == "table" and type(objective.title) == "string" and objective.title ~= "" then
+        local max = tonumber(CONFIG.MISSION_HUD.MAX_SUBS) or 2
+        if max < 1 then max = 1 end
+        local subs = {}
+        if type(objective.subtitle) == "string" and objective.subtitle ~= "" then
+            subs[#subs + 1] = { kind = "objective", text = objective.subtitle }
+        end
+        if CONFIG.MISSION_HUD.SUBS == true then
+            if showPolice then subs[#subs + 1] = { kind = "police", text = police.text } end
+            if showGang then subs[#subs + 1] = { kind = "gang", text = mhGangText(gang) } end
+        end
+        while #subs > max do table.remove(subs) end
+        return { main = objective.title, mainKind = "objective", subs = subs }
+    end
     local main, mainKind
     if showGang then
         main, mainKind = mhGangText(gang), "gang"
@@ -1440,7 +1450,7 @@ local function mhApply(mh, force)
 
     local gang = mhGangInfo()
     local police = mhPoliceInfo()
-    local plan = mhBuildPlan(gang, police)
+    local plan = mhBuildPlan(gang, police, S.objective)
 
     if plan == nil then
         -- Sem dado dos mods: restaura o estado salvo e não escreve mais até mudar.
@@ -1605,6 +1615,8 @@ end
 -- Falha de carga: nova tentativa só depois de 20 s (padrão dos outros módulos), nunca em loop.
 local FONT_FAIL_RETRY_SEC = 20
 local FONT_FAIL_AT = {}
+-- Fonte que não serve como FontObject -> fonte usada no lugar (ver fontObject).
+local FONT_ALIAS = {}
 
 -- Revalida o cache antes de usar: se o GC condenou o asset (flag Unreachable), recarrega.
 -- Só devolve a fonte se ela estiver fixada no RootSet; sem fixação, prefere a fonte padrão
@@ -1612,6 +1624,7 @@ local FONT_FAIL_AT = {}
 local function fontObject(kind)
     if not CONFIG.UseNativeFont then return nil end
     local name = CONFIG.TEXT[kind] and CONFIG.TEXT[kind].font or "body"
+    name = FONT_ALIAS[name] or name
     local cached = S.fonts[name]
     if cached ~= nil then
         if usable(cached) and (S.fontPinned[name] or pinObject(cached)) then
@@ -1626,7 +1639,14 @@ local function fontObject(kind)
     local ok, obj = pcall(LoadAsset, path)
     if ok and usable(obj) then
         local okc, cname = pcall(function() return obj:GetClass():GetFName():ToString() end)
-        if okc and (cname == "Font" or cname == "FontFace") then
+        if okc and cname == "FontFace" and name ~= "body" then
+            -- FSlateFontInfo.FontObject só desenha UFont (IFontProviderInterface); com um UFontFace
+            -- o texto fica em branco (título do Confirm sumia, teste de 28/11). Usa a do corpo.
+            FONT_ALIAS[name] = "body"
+            log("fonte " .. path .. " é FontFace (não desenha como FontObject); usando a do corpo")
+            return fontObject(kind)
+        end
+        if okc and cname == "Font" then
             if not pinObject(obj) then
                 FONT_FAIL_AT[name] = os.clock()
                 log("fonte nativa não fixada (GC pode descarregar); usando a padrão: " .. path)
@@ -1749,19 +1769,33 @@ end
 ---------------------------------------------------------------------------
 -- Prompt de interação (tecla + texto, sem caixa; nativo: MAIÚSCULO, 20px, sombra)
 ---------------------------------------------------------------------------
-local function promptAlive()
-    local p = S.prompt
-    if not valid(p.widget) then return false end
+-- Vários mods podem pedir prompt ao mesmo tempo (ex.: garagem "G" e contato do MafiaJobs "E" no
+-- pátio do Pasquali). Cada dono (3º argumento; sem dono = "default", o comportamento antigo) tem
+-- a sua linha; as linhas empilham para cima a partir da posição nativa, na ordem em que surgiram.
+-- Donos nomeados que não reafirmam por PROMPT_OWNER_TTL s somem na próxima chamada.
+local PROMPT_MAX_ROWS = 3
+local PROMPT_ROW_STEP = -40 -- px por linha (para cima)
+local PROMPT_OWNER_TTL = 6
+
+S.promptRows = S.promptRows or {}
+S.promptOwners = S.promptOwners or {}
+S.promptSeq = S.promptSeq or 0
+
+local function promptAlive(p)
+    if type(p) ~= "table" or not p.widget then return false end
     local w = safeWorld()
-    return w ~= nil and addrOf(w) == p.worldAddr
+    -- Mundo primeiro: widget de outro mundo pode já estar liberado (não chamar IsValid nele).
+    if w == nil or addrOf(w) ~= p.worldAddr then return false end
+    return valid(p.widget)
 end
 
-local function buildPrompt()
+local function buildPrompt(row)
     local C = umg()
     if not C then error("classes UMG ausentes") end
     local w, tree, canvas, waddr = newRoot(C, CONFIG.Z_PROMPT)
-    local row = construct(C.hbox, tree, "HorizontalBox")
-    slotAnchors(canvas:AddChildToCanvas(row), CONFIG.PROMPT.ANCHOR, { X = 0.5, Y = 0.5 }, CONFIG.PROMPT.POSITION)
+    local hrow = construct(C.hbox, tree, "HorizontalBox")
+    local pos = { X = CONFIG.PROMPT.POSITION.X, Y = CONFIG.PROMPT.POSITION.Y + (row - 1) * PROMPT_ROW_STEP }
+    slotAnchors(canvas:AddChildToCanvas(hrow), CONFIG.PROMPT.ANCHOR, { X = 0.5, Y = 0.5 }, pos)
 
     local capOuter = construct(C.border, tree, "Border")
     capOuter:SetBrushColor(CONFIG.COLORS.white35)
@@ -1773,38 +1807,84 @@ local function buildPrompt()
     keyTb:SetJustification(1) -- centro
     cap:SetContent(keyBox)
     capOuter:SetContent(cap)
-    row:AddChildToHorizontalBox(capOuter)
+    hrow:AddChildToHorizontalBox(capOuter)
 
     local label, labelBox = textInBox(C, tree, "button", "white")
     label:SetJustification(0)
-    local ls = row:AddChildToHorizontalBox(labelBox)
+    local ls = hrow:AddChildToHorizontalBox(labelBox)
     if valid(ls) then ls:SetPadding({ Left = 10, Top = 0, Right = 0, Bottom = 0 }) end
 
-    S.prompt = { widget = w, key = keyTb, label = label, worldAddr = waddr, shown = false }
+    return { widget = w, key = keyTb, label = label, worldAddr = waddr, shown = false }
 end
 
-local function Prompt(text, key)
-    if not CONFIG.Enabled then return false end
-    if type(text) ~= "string" or text == "" then
-        if promptAlive() then
-            pcall(function() S.prompt.widget:SetVisibility(1) end)
-            S.prompt.shown = false
+local function hideAllPrompts()
+    for i = 1, PROMPT_MAX_ROWS do
+        local p = S.promptRows[i]
+        if promptAlive(p) then pcall(function() p.widget:SetVisibility(1) end) end
+        if type(p) == "table" then p.shown = false end
+    end
+end
+
+-- Desenha as linhas a partir de S.promptOwners. Devolve false se uma linha necessária não pôde
+-- ser montada.
+local function renderPrompts()
+    local now = os.clock()
+    local list = {}
+    for owner, e in pairs(S.promptOwners) do
+        if owner ~= "default" and now - e.at > PROMPT_OWNER_TTL then
+            S.promptOwners[owner] = nil
+        else
+            list[#list + 1] = e
         end
+    end
+    table.sort(list, function(a, b) return a.seq < b.seq end)
+    local okAll = true
+    for i = 1, PROMPT_MAX_ROWS do
+        local e = list[i]
+        local p = S.promptRows[i]
+        if e then
+            if not promptAlive(p) then
+                destroyWidget(p)
+                local ok, built = pcall(buildPrompt, i)
+                if ok then p = built; S.promptRows[i] = p
+                else log("prompt indisponível: " .. tostring(built)); okAll = false; p = nil end
+            end
+            if p then
+                setText(p.key, e.key)
+                setText(p.label, string.upper(e.text))
+                -- Reaplica a visibilidade em toda chamada (os mods reafirmam a cada 2 s).
+                pcall(function() p.widget:SetVisibility(3) end) -- HitTestInvisible
+                p.shown = true
+            end
+        elseif promptAlive(p) then
+            pcall(function() p.widget:SetVisibility(1) end)
+            p.shown = false
+        end
+    end
+    return okAll
+end
+
+--- Mostra/esconde o prompt de interação de um dono.
+---@param text string|nil texto; nil ou "" esconde a linha deste dono
+---@param key string|nil tecla (padrão CONFIG.PROMPT.KEY)
+---@param owner string|nil dono da linha (padrão "default")
+---@return boolean
+local function Prompt(text, key, owner)
+    if not CONFIG.Enabled then return false end
+    owner = (type(owner) == "string" and owner ~= "") and owner or "default"
+    if type(text) ~= "string" or text == "" then
+        S.promptOwners[owner] = nil
+        renderPrompts()
         return true
     end
-    if not promptAlive() then
-        destroyWidget(S.prompt)
-        local ok, err = pcall(buildPrompt)
-        if not ok then log("prompt indisponível: " .. tostring(err)); return false end
+    local e = S.promptOwners[owner]
+    if not e then
+        S.promptSeq = S.promptSeq + 1
+        e = { seq = S.promptSeq }
+        S.promptOwners[owner] = e
     end
-    local p = S.prompt
-    setText(p.key, key or CONFIG.PROMPT.KEY)
-    setText(p.label, string.upper(text))
-    if not p.shown then
-        pcall(function() p.widget:SetVisibility(3) end) -- HitTestInvisible
-        p.shown = true
-    end
-    return true
+    e.text, e.key, e.at = text, key or CONFIG.PROMPT.KEY, os.clock()
+    return renderPrompts()
 end
 
 ---------------------------------------------------------------------------
@@ -1874,15 +1954,14 @@ local function Toast(text, seconds, kind)
     end
     local token = {}
     t.token = token
-    -- O overload de ExecuteWithDelay pede integer; segundos*1000 vem float e estourava
-    -- "No overload found" (visto no log de 27/11 no toast do saque). floor obrigatório.
+    -- O timer pede integer; segundos*1000 vem float e estourava "No overload found"
+    -- (visto no log de 27/11 no toast do saque). floor obrigatório.
     local ms = math.floor(math.max(0.2, tonumber(seconds) or CONFIG.TOAST.DEFAULT_SECONDS) * 1000)
-    -- ExecuteWithDelay(ms, fn): delay primeiro, callback depois
-    -- (Docs/lua-api/global-functions/executewithdelay.md, parâmetros 1 = ms, 2 = função).
-    ExecuteWithDelay(ms, function()
-        ExecuteInGameThread(function()
-            if S.toast and S.toast.token == token then hideToast() end
-        end)
+    -- ExecuteInGameThreadWithDelay(ms, fn): roda no game thread. NUNCA ExecuteWithDelay: o
+    -- callback dele roda na thread async do mod, em paralelo com os loops, e corrompia o heap
+    -- Lua (crash 2026-11-28 18:22, notes/crash-2026-11-28-1822.md).
+    ExecuteInGameThreadWithDelay(ms, function()
+        if S.toast and S.toast.token == token then hideToast() end
     end)
     return true
 end
@@ -1898,8 +1977,9 @@ local closeConfirm
 local function applyButton(btn, selected)
     if not (btn and valid(btn.outer)) then return end
     pcall(function() btn.outer:SetBrushColor(selected and CONFIG.COLORS.yellow or CONFIG.COLORS.grey) end)
-    pcall(function() btn.inner:SetBrushColor(selected and CONFIG.COLORS.yellow15 or CONFIG.COLORS.transparent) end)
-    pcall(function() btn.box:SetContentColorAndOpacity(selected and CONFIG.COLORS.yellow or CONFIG.COLORS.greyLight) end)
+    -- Selecionado: fundo amarelo cheio e texto escuro (amarelo sobre amarelo 15% sumia).
+    pcall(function() btn.inner:SetBrushColor(selected and CONFIG.COLORS.yellow or CONFIG.COLORS.transparent) end)
+    pcall(function() btn.box:SetContentColorAndOpacity(selected and CONFIG.COLORS.black or CONFIG.COLORS.greyLight) end)
 end
 
 local function releaseMove(c)
@@ -2154,7 +2234,8 @@ do
             setEnabled = function(v)
                 CONFIG.Enabled = v == true
                 if not CONFIG.Enabled then
-                    if S.prompt.widget then pcall(function() S.prompt.widget:SetVisibility(1) end) end
+                    hideAllPrompts()
+                    S.promptOwners = {}
                     hideToast()
                     nativeDropAll()
                     -- HUD de missão: suspende/restaura, mas preserva CONFIG.MissionHUD (o
@@ -2230,9 +2311,40 @@ mhRegisterNotify()
 if CONFIG.MissionHUD and CONFIG.Enabled then mhStart() end
 
 ---------------------------------------------------------------------------
+-- Objetivo de outros mods no HUD de missão (contrato Fatia A, notes/jobs.md)
+---------------------------------------------------------------------------
+-- SetObjective/ClearObjective só gravam dados Lua (strings) em S.objective; quem escreve no
+-- view model é o laço do HUD (mhTick, a cada POLL_MS), que já confere validade, missão nativa
+-- (modo passivo) e restaura o estado salvo. Assim é seguro chamar de callback do barramento:
+-- nenhum UObject é tocado aqui. Último dono que escreveu ganha; Clear só limpa o dono atual.
+local function setObjective(ownerId, title, subtitle)
+    if type(ownerId) ~= "string" or ownerId == "" then return false end
+    if type(title) ~= "string" or title == "" then return false end
+    if subtitle ~= nil and type(subtitle) ~= "string" then subtitle = tostring(subtitle) end
+    S.objective = { owner = ownerId, title = title, subtitle = subtitle, at = os.time() }
+    -- Não chama mhStart/mhRefresh aqui: os dois fazem mhTick síncrono (FindAllOf e escrita
+    -- no view model), proibido em callback do barramento. O laço já roda desde o load do mod
+    -- (MissionHUD ligado) e aplica no próximo POLL_MS; com o HUD desligado no F12, nada aparece.
+    return true
+end
+
+local function clearObjective(ownerId)
+    local cur = S.objective
+    if type(cur) ~= "table" or cur.owner ~= ownerId then return false end
+    S.objective = nil
+    return true
+end
+
+---------------------------------------------------------------------------
 -- API pública
 ---------------------------------------------------------------------------
 _G.MafiaUI = {
+    -- Objetivo no HUD de missão nativo. true = aceito/limpo; false = argumento inválido ou
+    -- (Clear) outro dono no HUD. Não escreve durante missão nativa (HUD em modo passivo).
+    SetObjective = setObjective,
+    ClearObjective = clearObjective,
+    ObjectiveOwner = function() return type(S.objective) == "table" and S.objective.owner or nil end,
+
     Config = CONFIG,
     State = S,
     Colors = CONFIG.COLORS,
@@ -2245,7 +2357,7 @@ _G.MafiaUI = {
         return CONFIG.COLORS[key] or CONFIG.COLORS.transparent
     end,
 
-    Prompt = function(text, key) return try("Prompt", Prompt, text, key) end,
+    Prompt = function(text, key, owner) return try("Prompt", Prompt, text, key, owner) end,
     Toast = function(text, seconds, kind) return try("Toast", Toast, text, seconds, kind) end,
     Confirm = function(title, body, onYes, onNo) return try("Confirm", Confirm, title, body, onYes, onNo) end,
 

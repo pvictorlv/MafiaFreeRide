@@ -19,7 +19,9 @@ local MODULES = {
     "economy",         -- MafiaEconomy: desmanche do Pasquali
     "map_markers",     -- MafiaMapMarkers: ícones das lojas no mapa nativo
     "bodyshop",        -- MafiaBodyshop: oficina de carroceria visual (pintura, interior, motor)
+    "garage",          -- MafiaGarage: guardar/retirar carros nas garagens (depois do bodyshop: usa o visual dele)
     "interiors",       -- MafiaInteriors: abre interiores de missão no Free Ride (Data Layers + portas)
+    "jobs",            -- MafiaJobs: entregas do Pasquale, modo táxi e ponto de táxi (antes do menu)
     "menu",            -- MafiaMenu: menu F12 dos módulos registrados (por último)
 }
 

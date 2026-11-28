@@ -752,8 +752,24 @@ local function isAlliesActor(a)
     return hit
 end
 
+-- Ator roteirizado por outro mod (tag de ATOR "MFR_Scripted", contrato Fatia A em
+-- notes/jobs.md; ex.: passageiro do MafiaJobs). O MCC continua tratando como civil para tiro,
+-- morte e eventos (civilian_threatened / civilian_killed), mas NÃO aplica a própria reação:
+-- sem pânico, sem fuga sorteada, sem encolher. O dono do ator decide. Gates: fleeFrom (cobre
+-- panicAround, pânico do tiro e a fuga sorteada da ameaça), panicCivilian e threatenCivilian.
+local SCRIPTED_TAG = "MFR_Scripted"
+local function isScriptedActor(a)
+    if not alive(a) then return false end
+    local hit = false
+    pcall(function() hit = a:ActorHasTag(FName(SCRIPTED_TAG)) end)
+    return hit == true
+end
+
 local function isAmbientCivilian(civ)
     if isAlliesActor(civ) then return false end
+    -- Roteirizado: elegível (morte/eventos) mesmo sem definição ambiental; a reação é filtrada
+    -- nos gates acima.
+    if isScriptedActor(civ) then return true end
     if not CONFIG.ONLY_AMBIENT_CIVILIANS then return true end
     local cp = objPath(civ)
     if cp and S.ambient[cp] ~= nil then return S.ambient[cp] end
@@ -887,6 +903,7 @@ end
 -- 5. Pânico com fuga (API pública _G.MCC_API)
 ---------------------------------------------------------------------------------------
 local M = rawget(_G, "MCC_API") or {}
+M.isScriptedActor = isScriptedActor -- tag MFR_Scripted (contrato Fatia A)
 _G.MCC_API = M
 M.CONFIG = CONFIG   -- leitura/ajuste em tempo real (menu, testes pela ponte)
 -- Contrato com o MafiaCarTheft: true enquanto a animação de saque do MCC está rodando (a tecla E
@@ -1281,6 +1298,10 @@ function M.fleeFrom(civ, threatLoc)
     if not alive(civ) or not threatLoc then return false end
     if isAlliesActor(civ) then return false end
     local p = objPath(civ)
+    if isScriptedActor(civ) then
+        if p then S.fleeDiag[p] = "recusado: MFR_Scripted (o dono do ator reage)" end
+        return false
+    end
     if not isAmbientCivilian(civ) then
         -- Diagnóstico do próximo teste: por que um NPC (ex.: em WISO) foi ignorado.
         if p then S.fleeDiag[p] = "recusado: definição não-ambiental (missão/roteiro)" end
@@ -1361,6 +1382,9 @@ end
 
 function M.panicCivilian(controller)
     if not alive(controller) then return false end
+    local pawn = nil
+    pcall(function() pawn = controller.Pawn end)
+    if alive(pawn) and isScriptedActor(pawn) then return false end -- MFR_Scripted: sem pânico
     return pcall(function() controller:ForceToPanic(CONFIG.PANIC_RUN_AWAY, CONFIG.PANIC_DESPAWN_OUT_OF_SIGHT) end)
 end
 
@@ -2349,27 +2373,72 @@ local function segDist2(px, py, ax, ay, bx, by)
     return (px - cx) ^ 2 + (py - cy) ^ 2
 end
 
+local RUNOVER_DZ = 250   -- diferença de altura máxima entre civil e carro para contar
+
+-- FVector lido do jogo com os três campos numéricos (sem copiar: evita lixo por ator e por tick).
+local function isVec3(v)
+    return type(v) == "table" and type(v.X) == "number" and type(v.Y) == "number" and type(v.Z) == "number"
+end
+
+-- Caixa que contém todos os trechos prev->loc dos veículos em movimento, com folga de 'pad' em
+-- X/Y e 'dz' em Z. Civil fora dela não pode passar no teste de segmento.
+local function runoverBox(moving, pad, dz)
+    local b = { minX = math.huge, maxX = -math.huge, minY = math.huge, maxY = -math.huge,
+                minZ = math.huge, maxZ = -math.huge }
+    for _, m in ipairs(moving) do
+        b.minX = math.min(b.minX, m.prev.X, m.loc.X)
+        b.maxX = math.max(b.maxX, m.prev.X, m.loc.X)
+        b.minY = math.min(b.minY, m.prev.Y, m.loc.Y)
+        b.maxY = math.max(b.maxY, m.prev.Y, m.loc.Y)
+        b.minZ = math.min(b.minZ, m.loc.Z)
+        b.maxZ = math.max(b.maxZ, m.loc.Z)
+    end
+    b.minX, b.maxX, b.minY, b.maxY = b.minX - pad, b.maxX + pad, b.minY - pad, b.maxY + pad
+    b.minZ, b.maxZ = b.minZ - dz, b.maxZ + dz
+    return b
+end
+
+local function inBox(b, p)
+    return p.X >= b.minX and p.X <= b.maxX and p.Y >= b.minY and p.Y <= b.maxY
+        and p.Z >= b.minZ and p.Z <= b.maxZ
+end
+M._runoverBox, M._inBox, M._segDist2 = runoverBox, inBox, segDist2
+
+-- Atropelamento por varredura (reserva do ReportTouchEvent em onTouch).
+-- Crash 2026-11-28 12:24: GC do Lua (traverseproto, leitura em 0x0) dentro do tick, logo depois
+-- deste laço, que custava ~10 chamadas ao jogo por civil a cada 250 ms (alive duas vezes,
+-- GetFullName, cadeia de attach, posição) e o mesmo por veículo do mundo inteiro, estacionados
+-- inclusive. Mesma família do crash 15:41 (AGENT_BRIEF): não ler struct/estado de dezenas de
+-- atores por ciclo. Agora cada ator paga uma leitura de posição; o resto (caminho, velocidade,
+-- attach) só para veículo dentro do raio e civil dentro da caixa dos trechos em movimento.
 local function checkRunover(pawn)
     if not CONFIG.RUNOVER then return end
     local vehicles = {}
     if CONFIG.RUNOVER_ANY_VEHICLE then
-        vehicles = allActors(P.vehicleClass)
+        vehicles = allActors(P.vehicleClass)   -- allActors já filtra por alive()
     else
         local v = playerVehicle(pawn)
         if v then vehicles = { v } end
     end
     local okp, ploc = pcall(function() return pawn:K2_GetActorLocation() end)
-    if not okp then return end
+    if not (okp and isVec3(ploc)) then return end
     local scan2 = CONFIG.RUNOVER_SCAN_RADIUS ^ 2
     local moving, seen = {}, {}
+    local tnow = now()
     for _, veh in ipairs(vehicles) do
-        local vp = alive(veh) and objPath(veh) or nil
-        local ok, loc, vel = false, nil, nil
-        if vp then pcall(function() ok, loc, vel = true, veh:K2_GetActorLocation(), veh:GetVelocity() end) end
-        if vp and ok and vdist2(loc, ploc) <= scan2 then
+        local okl, rawLoc = pcall(function() return veh:K2_GetActorLocation() end)
+        local loc = okl and isVec3(rawLoc) and rawLoc or nil
+        local vp, vel = nil, nil
+        if loc and vdist2(loc, ploc) <= scan2 then
+            vp = objPath(veh)
+            if vp then
+                local okv, rawVel = pcall(function() return veh:GetVelocity() end)
+                vel = okv and isVec3(rawVel) and rawVel or nil
+            end
+        end
+        if vp and vel then
             seen[vp] = true
             local prev = S.vehPrev[vp]
-            local tnow = now()
             S.vehPrev[vp] = { X = loc.X, Y = loc.Y, Z = loc.Z, t = tnow }
             local kmh = math.sqrt(vel.X * vel.X + vel.Y * vel.Y) * 0.036
             -- velocidade pelo deslocamento real: carro longe/dormindo informa velocidade parada
@@ -2385,30 +2454,32 @@ local function checkRunover(pawn)
     end
     for vp in pairs(S.vehPrev) do if not seen[vp] then S.vehPrev[vp] = nil end end
     if #moving == 0 then return end
+    local box = runoverBox(moving, CONFIG.RUNOVER_RADIUS, RUNOVER_DZ)
     local r2 = CONFIG.RUNOVER_RADIUS ^ 2
+    local killed = false
     for _, civ in ipairs(allActors(P.civClass)) do
-        -- A morte de um civil (WISO/attach) pode destruir outro ator da lista no mesmo tick.
-        if alive(civ) then
-        local cp = objPath(civ)
-        -- civil dentro de veículo (motorista/passageiro, preso ao carro) nunca é "atropelado":
-        -- bug visto ao vivo, motoristas do tráfego morriam pelo próprio carro. Só veículo de
-        -- verdade: civil em WISO também tem attach e deve poder ser atropelado.
-        local inVehicle = vehicleOfAttachment(civ) ~= nil
-        if cp and not S.dead[cp] and not inVehicle then
+        -- allActors acabou de conferir alive(); só uma morte neste laço (WISO/attach) pode
+        -- destruir outro ator da lista, então depois dela confere de novo antes de ler.
+        if not killed or alive(civ) then
             local okc, cl = pcall(function() return civ:K2_GetActorLocation() end)
-            if okc then
+            if okc and isVec3(cl) and inBox(box, cl) then
                 for _, m in ipairs(moving) do
-                    if math.abs(cl.Z - m.loc.Z) < 250 and segDist2(cl.X, cl.Y, m.prev.X, m.prev.Y, m.loc.X, m.loc.Y) <= r2 then
-                        local k = CONFIG.RUNOVER_IMPULSE_SCALE
-                        if alive(civ) then
+                    if math.abs(cl.Z - m.loc.Z) < RUNOVER_DZ and segDist2(cl.X, cl.Y, m.prev.X, m.prev.Y, m.loc.X, m.loc.Y) <= r2 then
+                        -- Candidato: só agora o caminho e a cadeia de attach. Civil dentro de
+                        -- veículo (motorista/passageiro) nunca é "atropelado" (motoristas do
+                        -- tráfego morriam pelo próprio carro); civil em WISO tem attach mas não
+                        -- é veículo e pode ser atropelado.
+                        local cp = objPath(civ)
+                        if cp and not S.dead[cp] and alive(civ) and vehicleOfAttachment(civ) == nil then
+                            local k = CONFIG.RUNOVER_IMPULSE_SCALE
                             M.killCivilian(civ, nil, false, { X = m.vel.X * k, Y = m.vel.Y * k, Z = math.max(m.vel.Z * k, 150.0) },
                                 string.format("atropelado a %.0f km/h", m.kmh))
+                            killed = true
                         end
                         break
                     end
                 end
             end
-        end
         end
     end
 end
@@ -2701,6 +2772,17 @@ function M.threatenCivilian(civ, fromLoc)
     local t = now()
     if S.threat[p] and t - S.threat[p] < CONFIG.THREAT_COOLDOWN_S then return nil end
     S.threat[p] = t
+    -- MFR_Scripted: só o evento (o dono do ator reage); nada de medo, fuga ou saída do carro.
+    if isScriptedActor(civ) then
+        local okL, cl = pcall(function() return civ:K2_GetActorLocation() end)
+        if okL and cl then
+            local veh = vehicleOfAttachment(civ)
+            emit("civilian_threatened", { victim = civ, location = { X = cl.X, Y = cl.Y, Z = cl.Z },
+                inVehicle = veh ~= nil, vehicle = veh, scripted = true })
+        end
+        if CONFIG.LOG_HITS then log("civil roteirizado ameaçado (só evento): " .. (p:match("[^.]+$") or p)) end
+        return "roteirizado"
+    end
     if S.flee[p] then
         -- Já em fuga: a ameaça só atualiza o alvo/tempo (fleeFrom não recomeça pernas nem para o
         -- movimento). Antes, este retorno era nil e o civil continuava com a ameaça antiga.

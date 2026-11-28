@@ -521,3 +521,22 @@ perseguição real. Roteiro: crime testemunhado → `pending` ("DENÚNCIA") → 
   ponte; ele é risco de limpeza de teste, não a causa do frame. O log `removidos N policiais e M
   viaturas` segue informativo.
 - Parse OK; bundle `police.lua` rebuildado. Nada testado ao vivo.
+
+## Crimes e eventos do contrato Fatia A (2026-11-28)
+
+Crimes novos em `CONFIG.Crimes` (o laço de inscrição pega todas as chaves; emita
+`_G.MFR.emit(kind, {location={X,Y,Z}, byPlayer=true})`):
+
+- `contraband_seen` (heat 40, cooldown 20 s, `copOnly`): só conta com policial do mod vendo o
+  jogador ou a menos de 40 m do local; sem multiplicador de testemunha; denúncia pelo rádio
+  (`CopReportDelaySec`). 40 de calor = um degrau I->II (limiares 10/50). **Limite:** policiais do
+  mod só existem com procurado > 0, então em nível 0 o crime não conta.
+- `harboring_fugitive` (heat 10, unwitnessed 1, cooldown 30 s): sempre leva ao nível I; denúncia
+  com testemunha civil ou anônima.
+
+Eventos emitidos (só números, strings e booleanos; nunca UObject), via `emitPolice`:
+
+- `crime_reported {kind, level, witness, anonymous}` em `updateReports`, quando a denúncia amadurece
+  e a testemunha ainda vale (antes de `dispatchReport`). `witness` = testemunha civil ou policial.
+- `player_seen_by_police {level}` quando nenhum policial via e um passa a ver (checagem de visão,
+  `SightCheckSec`), no máximo um a cada `SeenEventMinSec = 5` s. Só existe com procurado > 0.

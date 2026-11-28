@@ -453,6 +453,16 @@ local CONFIG = {
     DetachNativeLifetime = false,
     LifetimeComponentClass = "/Game/Nero/Core/Game/BP_LifetimeComponent/BP_LifetimeComponent_LivingWorldSpline.BP_LifetimeComponent_LivingWorldSpline_C",
 
+    -- Táxis raros (contrato Fatia A, notes/jobs.md): a cada carro gerado, esta chance de nascer
+    -- um BP_ShubertSixTaxi_C no lugar do spawner sorteado. O táxi não tem spawner no jogo:
+    -- World:SpawnActor da classe (receita verificada em notes/garage.md:66-70). A classe é
+    -- carregada uma vez (LoadAsset, ao ligar o tráfego) e fixada no RootSet como os spawners;
+    -- o motorista segue o mesmo caminho dos outros carros (spawner de NPC + EnterSeat).
+    -- config.ini [traffic] taxi_chance (0..1; 0 desliga).
+    TaxiChance = 0.03,
+    TaxiClass = "/Game/Nero/Vehicles/ShubertSix/BP_ShubertSixTaxi.BP_ShubertSixTaxi_C",
+    TaxiTag = "MafiaTrafficTaxi",
+
     VehicleTag = "MafiaTraffic",
     DriverTag = "MafiaTrafficDriver",
     SpawnerTag = "MafiaTrafficSpawner",
@@ -3653,9 +3663,77 @@ local function managedCount()
     return n
 end
 
+-- Pura (testável): sorteia se o próximo carro é táxi. chance fora de 0..1 é cortada.
+local function rollTaxi(chance, r)
+    local c = tonumber(chance) or 0
+    if c <= 0 then return false end
+    if c > 1 then c = 1 end
+    return (r or math.random()) < c
+end
+
+-- Carrega e fixa a classe do táxi UMA vez por ligamento do tráfego (chamado na transição para
+-- ligado, não a cada spawn). Falha fica registrada até o próximo ligamento: sem LoadAsset
+-- repetido no tick. unpinAll() (tráfego desligado) esquece a classe junto com as outras.
+local function preloadTaxi()
+    S.taxiFailed = nil
+    if not rollTaxi(CONFIG.TaxiChance, 0) then return end -- chance 0: nem carrega
+    if resolve(CONFIG.TaxiClass) then
+        log("táxi: classe carregada e fixada (chance " .. tostring(CONFIG.TaxiChance) .. ")")
+    else
+        S.taxiFailed = true
+        log("táxi: classe não carregou; táxis desligados até o tráfego religar")
+    end
+end
+
+-- Classe já resolvida e fixada (nunca carrega aqui). nil = sem táxi neste spawn.
+local function taxiClass()
+    if S.taxiFailed then return nil end
+    local cls = S.resolved[CONFIG.TaxiClass]
+    if cls ~= nil and valid(cls) and not condemned(cls) then return cls end
+    return nil
+end
+
+-- Táxi direto pela classe. Entra no ciclo normal já com o veículo (fase "spawning" sem
+-- vehSpawner): o motorista vem do spawner de NPC e senta pelo mesmo EnterSeat.
+local function spawnTaxi(cls, loc, rot)
+    local world = UEHelpers.GetWorld()
+    if not valid(world) then return nil end
+    local ok, v = pcall(function() return world:SpawnActor(cls, loc, rot) end)
+    if not ok or not alive(v) then log("táxi: SpawnActor falhou"); return nil end
+    addTag(v, CONFIG.VehicleTag)
+    addTag(v, CONFIG.TaxiTag)
+    -- Escondido até a rota estar ativa, como os carros de spawner.
+    pcall(function() v:SetActorHiddenInGame(true) end)
+    -- Mesmo ajuste do respawnProtected: sem isto a entrada nativa deixa o motor desligado
+    -- se o jogador tomar o táxi.
+    pcall(function()
+        if type(v.bStartEngineOnEntry) == "boolean" and not v.bStartEngineOnEntry then
+            v.bStartEngineOnEntry = true
+        end
+    end)
+    return v
+end
+
 local function trySpawnOne(playerLoc, camLoc, camFwd, playerVel)
     local route, loc, rot = findSpawnPoint(playerLoc, camLoc, camFwd, playerVel)
     if not route then return end
+    local taxiCls = rollTaxi(CONFIG.TaxiChance) and taxiClass() or nil
+    if taxiCls then
+        local v = spawnTaxi(taxiCls, loc, rot)
+        if v then
+            local car = { route = route, phase = "spawning", t0 = now(), spawnLoc = loc,
+                createdAt = now(), taxi = true, hidden = true }
+            if route.probation and route.roadName and S.routeTested[route.roadName] then
+                route.probation = nil
+            end
+            if route.probation and route.roadName then S.testingRoutes[route.roadName] = true end
+            track(car, "vehicle", v)
+            S.cars[#S.cars + 1] = car
+            dbg(string.format("táxi em %.0f %.0f %.0f", loc.X, loc.Y, loc.Z))
+            return
+        end
+        -- SpawnActor falhou: segue com um carro comum neste mesmo ponto.
+    end
     local sp = spawnSpawner(pick(CONFIG.VehicleSpawners), loc, rot)
     if not sp then return end
     local car = { route = route, phase = "spawning", t0 = now(), spawnLoc = loc, createdAt = now() }
@@ -4049,6 +4127,8 @@ local function loadSettings()
     CONFIG.AllowCartRoutes = bool(get("cart_routes", CONFIG.AllowCartRoutes))
     CONFIG.AllowHorseTrails = bool(get("horse_trails", CONFIG.AllowHorseTrails))
     S.customEnabled = bool(get("custom", true))
+    local tc = tonumber(get("taxi_chance", CONFIG.TaxiChance))
+    if tc then CONFIG.TaxiChance = math.max(0, math.min(1, tc)) end
     S.settingsLoaded = true
 end
 
@@ -4237,7 +4317,7 @@ local function tick()
     if want ~= S.enabled then
         S.enabled = want
         log(want and ("ligado (" .. tostring(S.mode) .. ", até " .. maxCars() .. " carros)") or "desligado")
-        if not want then clearAll("desligado"); unpinAll() end
+        if not want then clearAll("desligado"); unpinAll() else try("táxi", preloadTaxi) end
     end
     if not S.enabled then
         if #S.cars > 0 then clearAll("desligado") end -- ex.: readotados com o mod desligado
@@ -4775,7 +4855,25 @@ local function testSpawnOnRoute(id, index)
 end
 
 -- API no estado Lua compartilhado (MafiaFreeRide). Fora dele, use as tags de ator.
+-- Cópia dos pontos amostrados das ruas (contrato Fatia A, notes/jobs.md): array de
+-- {X=,Y=,Z=} em cm, números puros, nunca UObject. {} se ainda não há amostras (cache por mapa,
+-- preenchido pelo spawn; esvaziado na troca de mundo). Seguro em callback do barramento.
+local function getRoadSamples()
+    local out = {}
+    for _, pts in pairs(S.samples or {}) do
+        if type(pts) == "table" then
+            for _, p in ipairs(pts) do
+                local x, y, z = tonumber(p.X), tonumber(p.Y), tonumber(p.Z)
+                if x and y and z then out[#out + 1] = { X = x, Y = y, Z = z } end
+            end
+        end
+    end
+    return out
+end
+
 _G.MafiaTraffic = {
+    GetRoadSamples = getRoadSamples,
+    TaxiChance = function() return CONFIG.TaxiChance end, -- diagnóstico (número)
     ReleaseVehicle = releaseVehicle,
     -- Proteção de veículo usado pelo jogador (ver bloco "Proteção de veículos"). Idempotente,
     -- renova o prazo; seguro em nil/inválido; sobrevive à recarga no mesmo estado Lua.

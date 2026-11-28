@@ -153,3 +153,18 @@ Presenter vivo: `BP_ObjectiveTextPresenter_C` dentro de `BP_GameUI_C`; VM
 - `production/qa/live/native_hud_probe.lua` — sonda (Find/Read/Lib/Write/SubTest/Restore/
   ModuleOn/ModuleOff/ModuleStatus).
 - `notes/native-hud.md` — esta nota.
+
+## Objetivo de outros mods (contrato Fatia A, 2026-11-28)
+
+`_G.MafiaUI.SetObjective(ownerId, title, subtitle)` / `_G.MafiaUI.ClearObjective(ownerId)`
+(`mods/lua/MafiaUI/Scripts/main.lua`, `setObjective`/`clearObjective`; `ObjectiveOwner()` para
+diagnóstico). Só gravam strings em `S.objective`; o laço do HUD (`mhTick`, `POLL_MS`) aplica.
+Assim é seguro chamar de callback do barramento: `mhStart`/`mhRefresh` **não** são chamados ali
+porque fazem `mhTick` síncrono (FindAllOf e escrita no view model).
+
+- `ownerId` string não vazia e `title` não vazio, senão `false`. O último dono que escreveu ganha.
+- `ClearObjective` só limpa se o dono for o atual (`true`), senão `false`.
+- `mhBuildPlan(gang, police, objective)`: o título vira `MainObjectiveText`; o subtítulo é o sub do
+  slot 1 (mesmo com SUBS desligado); polícia e gangue seguem como subs se couber em `MAX_SUBS`.
+- Missão nativa usando o HUD: modo passivo como antes; o objetivo não aparece até o HUD ficar livre.
+- Com o HUD de missão desligado no F12, nada aparece (sem fallback).

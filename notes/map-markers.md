@@ -191,3 +191,12 @@ Verificar ao vivo (Free Ride):
 - Pendente: painel visual do mapa e seleção do ícone no jogo (a captura de tela pegou o
   terminal na frente e não serve como evidência visual). Testar manualmente com o mapa aberto.
 
+
+## Marcadores fixos de trabalho (contrato Fatia A, 2026-11-28)
+
+Seção `[jobs_markers]` do config.ini, lida uma vez no load por `MFR.getSetting`: chaves
+`taxi_stand`, `contact_deliveries`, `contact_collections`, `contact_contracts`, valor `X,Y,Z` em cm.
+Vazio ou ausente = sem marcador; valor malformado vai para o log. `parseJobMarker` valida. Cada
+um entra em `shopList()` como `{id="job_<chave>", loc}` e usa a mesma injeção estática das lojas
+(`ensureIcons`/`setIcon`). Nome em `SHOP_TITLES.job_*`, descrição em `JOB_DESCRIPTIONS.job_*`,
+bilíngues por `T`. Mudar o ini exige reiniciar o jogo, como as outras opções do módulo.

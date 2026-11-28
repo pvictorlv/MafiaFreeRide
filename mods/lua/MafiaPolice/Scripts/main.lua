@@ -159,6 +159,17 @@ local CONFIG = {
         -- MafiaEconomy, venda suspeita no desmanche: crime leve, só com policial por perto (x2) ou
         -- denúncia (FenceTipChance, x1). Venda legal não conta (ver reportCrime).
         vehicle_sold        = { heat = 8,  unwitnessed = 0,   radius = 5000, cooldown = 30 },
+        -- MafiaJobs (contrato Fatia A, notes/jobs.md): carga ilegal vista. Só conta com policial do
+        -- mod vendo o jogador ou a menos de radius do local (sem policial: nada). Calor = um degrau
+        -- de nível (I->II: limiares 10/50), sem o multiplicador de testemunha policial.
+        contraband_seen     = { heat = 40, unwitnessed = 0,   radius = 4000, cooldown = 20, copOnly = true },
+        -- MafiaJobs: passageiro/carga é um foragido. Sempre conta (denúncia anônima se ninguém
+        -- viu) e leva ao nível I (limiar 10).
+        harboring_fugitive  = { heat = 10, unwitnessed = 1,   radius = 3000, cooldown = 30 },
+        -- MafiaJobs: denúncia de contrabando a caminho (sorteio do próprio Jobs, uma vez por carga).
+        -- Sempre conta como denúncia e leva ao nível I; com policiais em cena, contraband_seen
+        -- passa a valer. Sem isto o contrabando nunca tinha risco no nível 0.
+        contraband_tip      = { heat = 10, unwitnessed = 1,   radius = 3000, cooldown = 60 },
     },
     FenceTipChance = 0.15,
     -- Policial do mod que vê o jogador conta como testemunha e multiplica o calor.
@@ -173,6 +184,7 @@ local CONFIG = {
     -- linha de visão geométrica só a curta distância.
     SightCheckSec = 1.0,
     SeenMemorySec = 3,
+    SeenEventMinSec = 5,               -- intervalo mínimo entre dois player_seen_by_police
     ContactDistance = 800,              -- cm: policial ativo mais perto que isto = visto
     SightFallbackDistance = 2500,       -- cm: LineOfSightTo geométrico só até aqui
     CopSightDistance = 6000,            -- cm: teto da visão de policial a pé
@@ -1986,6 +1998,7 @@ end
 --   * testemunha civil -> ReportDelaySec (a testemunha é revalidada antes de cancelar);
 --   * sem testemunha, mas com calor (cop_killed/vehicle_exploded) -> denúncia anônima atrasada.
 local queueReport -- declarado adiante; reportCrime enfileira a denúncia
+local emitPolice  -- declarado adiante (barramento)
 local function reportCrime(kind, data)
     if not S.active then return end
     local rule = CONFIG.Crimes[kind]
@@ -2041,7 +2054,25 @@ local function reportCrime(kind, data)
     local copSaw = false
     for _, cop in ipairs(S.cops) do if cop.seesPlayer then copSaw = true; break end end
     local factor
-    if kind == "vehicle_sold" then
+    if rule.copOnly then
+        -- contraband_seen: igual ao desmanche, mas sem denúncia anônima e sem multiplicador.
+        local copNear = copSaw
+        if not copNear then
+            for _, cop in ipairs(S.cops) do
+                if alive(cop.char) then
+                    local okL, l = pcall(function() return cop.char:K2_GetActorLocation() end)
+                    if okL and l and dist2(l, loc) <= rule.radius then copNear = true; break end
+                end
+            end
+        end
+        if not copNear then
+            dbg(kind .. " sem policial por perto: não conta")
+            return
+        end
+        factor = 1
+        copSaw = true -- rádio do policial (CopReportDelaySec)
+        civs, witness = 0, nil
+    elseif kind == "vehicle_sold" then
         -- Desmanche (MafiaEconomy): civis não denunciam. Conta só com policial do mod vendo o
         -- jogador ou a menos de rule.radius do local, ou com a chance de denúncia anônima.
         local copNear = copSaw
@@ -2143,6 +2174,12 @@ local function dispatchReport(rep, t)
 end
 
 -- Roda no tick. Em ordem de criação: a denúncia mais nova despachada por último vence a LKP.
+-- Evento no barramento _G.MFR (resolvido na hora). Ouvintes rodam em pcall no próprio emit.
+emitPolice = function(event, data)
+    local bus = rawget(_G, "MFR")
+    if type(bus) == "table" and type(bus.emit) == "function" then pcall(bus.emit, event, data) end
+end
+
 local function updateReports(t)
     if #S.reports == 0 then return end
     local snap = nil
@@ -2159,7 +2196,15 @@ local function updateReports(t)
                 ok = witnessStillValid(rep, snap)
                 if not ok then log("denúncia " .. rep.kind .. " cancelada (testemunha morta)") end
             end
-            if ok then dispatchReport(rep, t) end
+            if ok then
+                -- Contrato Fatia A: só números/strings/booleanos no evento (nada de UObject).
+                emitPolice("crime_reported", {
+                    kind = tostring(rep.kind), level = tonumber(S.level) or 0,
+                    witness = (rep.witnessAddr ~= nil) or rep.copSaw == true,
+                    anonymous = rep.anonymous == true,
+                })
+                dispatchReport(rep, t)
+            end
         end
     end
     S.reports = keep
@@ -2946,7 +2991,18 @@ local function tick()
         updateReports(t)
         if t - S.lastSightAt >= CONFIG.SightCheckSec then
             S.lastSightAt = t
+            local wasSeeing = S.copSeeing == true
             S.seen = anyCopSees(ctx)
+            local nowSeeing = false
+            for _, cop in ipairs(S.cops) do if cop.seesPlayer then nowSeeing = true; break end end
+            S.copSeeing = nowSeeing
+            -- Contrato Fatia A: um policial PASSOU a ver o jogador; no máximo 1 a cada
+            -- SeenEventMinSec. Só o nível vai no evento.
+            if nowSeeing and not wasSeeing
+                and t - (S.seenEventAt or -math.huge) >= CONFIG.SeenEventMinSec then
+                S.seenEventAt = t
+                emitPolice("player_seen_by_police", { level = tonumber(S.level) or 0 })
+            end
         end
         if S.seen then
             markSeen(playerLoc, t)

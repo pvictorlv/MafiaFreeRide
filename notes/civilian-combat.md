@@ -838,3 +838,16 @@ e membros da gangue do MafiaAllies) não são mais tratados como civis:
   re-resolvendo o civil por caminho a cada passo. O `alive` do módulo já tinha Unreachable +
   `IsActorBeingDestroyed`. Contexto: crash 18:30 (`luaH_getshortstr` -> struct de retorno).
 - Parse OK; bundle `civilian_combat.lua` rebuildado. Nada testado ao vivo.
+
+## Tag `MFR_Scripted` (contrato Fatia A, 2026-11-28)
+
+Ator com a tag de ator `MFR_Scripted` (`isScriptedActor`, exposto em `MCC_API.isScriptedActor`):
+
+- `isAmbientCivilian` devolve true (antes da checagem de definição): tiro, morte, ragdoll e o
+  evento `civilian_killed` seguem como para qualquer civil. Aliados continuam fora.
+- `fleeFrom` recusa (`fleeDiag`: "recusado: MFR_Scripted"); isso cobre `panicAround`, o pânico do
+  tiro (`panicNearShot`) e a fuga sorteada da ameaça.
+- `panicCivilian(controller)` recusa se o pawn for roteirizado.
+- `threatenCivilian`: depois do cooldown, emite `civilian_threatened {victim, location, inVehicle,
+  vehicle, scripted=true}` e retorna `"roteirizado"`, sem ForceToPanic, encolher, fuga, saída
+  forçada do carro nem reação dos parceiros de WISO.

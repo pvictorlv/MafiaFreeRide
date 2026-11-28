@@ -37,3 +37,7 @@ project.local.yaml
 production/
 studio-tests/
 docs/
+
+# Dados locais gravados pelos mods em jogo (reputação, carros salvos)
+mods/lua/MafiaFreeRide/*_saved.json
+mods/lua/MafiaFreeRide/jobs/
