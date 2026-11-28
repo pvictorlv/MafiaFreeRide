@@ -93,14 +93,25 @@ end
 ---------------------------------------------------------------------------
 -- Idioma dos textos dos mods: segue o idioma do jogo. "pt" quando o jogo está em português
 -- (pt, pt-BR, pt-PT), "en" para qualquer outro idioma. Lido de
--- KismetInternationalizationLibrary:GetCurrentLanguage (verificado ao vivo no build 24975580:
--- devolve "en" com o jogo em inglês). Cache de 10 s: mensagens em jogo acompanham uma troca de
--- idioma; nomes do menu F12 são montados no carregamento e só mudam com Ctrl+R ou reinício.
--- MFR.langOverride ("pt"/"en") força um idioma, para testes pela ponte.
--- Cada módulo tem um T(pt, en) local que usa esta função quando roda no bundle.
+-- KismetInternationalizationLibrary:GetCurrentLanguage, com cache de 10 s.
+--
+-- O idioma do boot NÃO é o do jogo: no carregamento dos mods o motor ainda está na cultura do
+-- Windows, e o jogo só aplica o idioma dele depois (visto no build 24975580: "pt" às 11:12:20 no
+-- carregamento, "en" às 11:13:20). Por isso:
+--   * MFR.text(pt, en) (usado pelo T de cada módulo) grava cada par num dicionário;
+--   * quando o idioma efetivo muda, relocalize() troca os textos já montados: nomes, opções e
+--     rótulos do menu F12 (MFR.modules) e os campos de tabelas registradas com
+--     MFR.trackLocalized(tabela, pularChaves); depois atualiza o menu e emite "language_changed";
+--   * um loop de 10 s confere o idioma mesmo sem ninguém chamar T.
+-- A troca é por valor, então cada texto precisa de uma tradução única entre os módulos do bundle
+-- (conferido por tests/i18n_pairs_check.py no CI).
+-- MFR.langOverride ("pt"/"en") força um idioma, para testes pela ponte; trocar também relocaliza.
 ---------------------------------------------------------------------------
 local LANG_REFRESH_S = 10
-local langCache, langCheckedAt = nil, -math.huge
+local langCache, langCheckedAt, langEffective = nil, -math.huge, nil
+_G.MFR.i18n = rawget(_G.MFR, "i18n") or { toEn = {}, toPt = {}, tracked = {} }
+local I18N = _G.MFR.i18n
+I18N.tracked = {} -- recarga do bundle: os módulos registram de novo as tabelas novas
 
 local function detectLanguage()
     local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
@@ -110,19 +121,109 @@ local function detectLanguage()
     return value:lower():match("^pt") and "pt" or "en"
 end
 
+--- Texto do par no idioma pedido; strings fora do dicionário voltam sem mudança.
+local function swapText(s, lang)
+    if type(s) ~= "string" then return s end
+    if lang == "pt" then return I18N.toPt[s] or s end
+    return I18N.toEn[s] or s
+end
+
+local function relocalize(lang)
+    local defs, fields = 0, 0
+    for _, def in pairs(_G.MFR.modules or {}) do
+        if type(def) == "table" then
+            def.name = swapText(def.name, lang)
+            if type(def.help) == "string" then def.help = swapText(def.help, lang) end
+            for _, opt in ipairs(type(def.options) == "table" and def.options or {}) do
+                if type(opt) == "table" then
+                    opt.name = swapText(opt.name, lang)
+                    if type(opt.help) == "string" then opt.help = swapText(opt.help, lang) end
+                    if type(opt.labels) == "table" then
+                        for k, v in pairs(opt.labels) do opt.labels[k] = swapText(v, lang) end
+                    end
+                end
+            end
+            defs = defs + 1
+        end
+    end
+    for _, pos in ipairs(I18N.tracked) do
+        local t, k = pos[1], pos[2]
+        if type(t) == "table" and type(t[k]) == "string" then
+            t[k] = swapText(t[k], lang)
+            fields = fields + 1
+        end
+    end
+    print(string.format("[MafiaFreeRide] textos relocalizados para %s: %d módulos, %d campos\n",
+        lang, defs, fields))
+    local menu = rawget(_G, "MafiaMenu")
+    if type(menu) == "table" and type(menu.Refresh) == "function" then pcall(menu.Refresh) end
+    _G.MFR.emit("language_changed", { lang = lang })
+end
+
 function _G.MFR.lang()
     local forced = _G.MFR.langOverride
-    if forced == "pt" or forced == "en" then return forced end
-    local now = os.clock()
-    if langCache == nil or now - langCheckedAt >= LANG_REFRESH_S then
-        langCheckedAt = now
-        local detected = detectLanguage()
-        if detected and detected ~= langCache then
-            print(string.format("[MafiaFreeRide] idioma dos textos: %s\n", detected))
+    local lang
+    if forced == "pt" or forced == "en" then
+        lang = forced
+    else
+        local now = os.clock()
+        if langCache == nil or now - langCheckedAt >= LANG_REFRESH_S then
+            langCheckedAt = now
+            local detected = detectLanguage()
+            if detected and detected ~= langCache then
+                print(string.format("[MafiaFreeRide] idioma do jogo: %s\n", detected))
+            end
+            langCache = detected or langCache or "en"
         end
-        langCache = detected or langCache or "en"
+        lang = langCache
     end
-    return langCache
+    if langEffective ~= nil and lang ~= langEffective then
+        langEffective = lang -- antes de relocalizar: T chamado lá dentro já vê o idioma novo
+        local ok, err = pcall(relocalize, lang)
+        if not ok then print("[MafiaFreeRide] ERRO ao relocalizar: " .. tostring(err) .. "\n") end
+    end
+    langEffective = lang
+    return lang
+end
+
+--- Grava o par e devolve o texto do idioma atual. É o que o T(pt, en) de cada módulo chama.
+---@param pt string
+---@param en string
+---@return string
+function _G.MFR.text(pt, en)
+    if type(pt) == "string" and type(en) == "string" and pt ~= en then
+        I18N.toEn[pt] = en
+        I18N.toPt[en] = pt
+    end
+    return _G.MFR.lang() == "pt" and pt or en
+end
+
+--- Registra os campos de texto já traduzidos de uma tabela (CONFIG) para trocar de idioma
+--- junto com o jogo. Só entram strings que vieram de um par do T; chaves em skipKeys (ids que
+--- coincidem com um texto, como o name das placas do Bodyshop) ficam de fora.
+---@param tbl table
+---@param skipKeys table|nil conjunto { [chave] = true }
+---@return integer campos registrados
+function _G.MFR.trackLocalized(tbl, skipKeys)
+    if type(tbl) ~= "table" then return 0 end
+    skipKeys = type(skipKeys) == "table" and skipKeys or {}
+    local seen, count = {}, 0
+    local function walk(t, depth)
+        if seen[t] or depth > 6 then return end
+        seen[t] = true
+        for k, v in pairs(t) do
+            if type(v) == "string" then
+                if not skipKeys[k] and (I18N.toEn[v] or I18N.toPt[v]) then
+                    I18N.tracked[#I18N.tracked + 1] = { t, k }
+                    count = count + 1
+                end
+            elseif type(v) == "table" then
+                walk(v, depth + 1)
+            end
+        end
+    end
+    walk(tbl, 0)
+    return count
 end
 
 local function scriptDir()
@@ -347,4 +448,22 @@ for _, name in ipairs(MODULES) do
     else
         log("ERRO ao carregar " .. name .. ": " .. tostring(err))
     end
+end
+
+-- Confere o idioma a cada 10 s: o jogo aplica o idioma dele depois do carregamento dos mods, e a
+-- troca (relocalize) precisa acontecer mesmo que nenhum módulo chame T. Recarga cancela o anterior.
+do
+    if _G.MFR_langLoop then pcall(CancelDelayedAction, _G.MFR_langLoop) end
+    local gen = {}
+    _G.MFR_langLoopGen = gen
+    local handle
+    handle = LoopInGameThreadWithDelay(LANG_REFRESH_S * 1000, function()
+        if _G.MFR_langLoopGen ~= gen then
+            if handle then pcall(CancelDelayedAction, handle) end
+            return true
+        end
+        pcall(_G.MFR.lang)
+        return false
+    end)
+    _G.MFR_langLoop = handle
 end
