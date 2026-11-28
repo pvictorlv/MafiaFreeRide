@@ -26,6 +26,11 @@ jobs:
           done
           exit $status
 
+      - name: Translation pairs are unique across the bundle
+        run: |
+          python3 -m pip install --quiet luaparser
+          python3 tests/i18n_pairs_check.py
+
       - name: Bundle is in sync with its source mods
         shell: pwsh
         run: |

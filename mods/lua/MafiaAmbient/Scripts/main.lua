@@ -50,28 +50,33 @@ end
 local UEHelpers = require("UEHelpers")
 
 -- Idioma dos textos para o jogador: segue o idioma do jogo (pt* = português, outro = inglês).
--- No bundle usa _G.MFR.lang(); sozinho, lê o idioma do motor uma vez. Logs ficam em português.
+-- No bundle usa _G.MFR.text, que grava o par para trocar os textos já montados quando o jogo
+-- aplica o idioma dele (isso acontece depois do carregamento dos mods). Sozinho, relê o idioma
+-- do motor a cada 10 s. Logs ficam em português.
 local T
 do
-    local standaloneLang
-    local function lang()
-        local mfr = rawget(_G, "MFR")
-        if type(mfr) == "table" and type(mfr.lang) == "function" then return mfr.lang() end
-        if standaloneLang == nil then
-            -- Só guarda depois de ler de fato; sem a biblioteca ainda, usa inglês e tenta de novo.
-            local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
-            if not lib or not lib:IsValid() then return "en" end
-            local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
-            if not ok or type(v) ~= "string" or v == "" then return "en" end
-            standaloneLang = v:lower():match("^pt") and "pt" or "en"
-        end
-        return standaloneLang
+    local cached, checkedAt = nil, -math.huge
+    local function engineLang()
+        local lib = StaticFindObject("/Script/Engine.Default__KismetInternationalizationLibrary")
+        if not lib or not lib:IsValid() then return nil end
+        local ok, v = pcall(function() return lib:GetCurrentLanguage():ToString() end)
+        if not ok or type(v) ~= "string" or v == "" then return nil end
+        return v:lower():match("^pt") and "pt" or "en"
     end
     --- Escolhe o texto do idioma atual do jogo.
     ---@param pt string texto em português
     ---@param en string texto em inglês
     ---@return string
-    T = function(pt, en) return lang() == "pt" and pt or en end
+    T = function(pt, en)
+        local mfr = rawget(_G, "MFR")
+        if type(mfr) == "table" and type(mfr.text) == "function" then return mfr.text(pt, en) end
+        local now = os.clock()
+        if cached == nil or now - checkedAt >= 10 then
+            checkedAt = now
+            cached = engineLang() or cached
+        end
+        return cached == "pt" and pt or en
+    end
 end
 
 ---------------------------------------------------------------------------

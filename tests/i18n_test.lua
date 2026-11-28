@@ -46,6 +46,26 @@ else
     check("override en", MFR.lang() == "en")
     MFR.langOverride = nil
     check("volta ao automático", MFR.lang() == expected)
+
+    -- Troca em tempo de execução: textos montados no carregamento (nome no F12, CONFIG
+    -- registrada) acompanham a mudança de idioma. Precisa do bundle com MFR.text carregado.
+    local ai = MFR.modules and MFR.modules.ai
+    if type(MFR.text) ~= "function" or type(ai) ~= "table" then
+        check("relocalização disponível", false, "bundle sem MFR.text ou sem o módulo ai")
+    else
+        local tracked = MFR.i18n and #MFR.i18n.tracked or 0
+        check("campos de CONFIG registrados", tracked > 0, tostring(tracked) .. " campos")
+        MFR.langOverride = "pt"
+        MFR.lang()
+        check("F12 em pt após troca", ai.name == "IA mais esperta", ai.name)
+        MFR.langOverride = "en"
+        MFR.lang()
+        check("F12 em en após troca", ai.name == "Smarter AI", ai.name)
+        MFR.langOverride = nil
+        MFR.lang()
+        local want = expected == "pt" and "IA mais esperta" or "Smarter AI"
+        check("F12 volta ao idioma do jogo", ai.name == want, ai.name)
+    end
 end
 
 print(failures == 0 and "RESULTADO: PASS" or ("RESULTADO: FAIL (" .. failures .. ")"))
