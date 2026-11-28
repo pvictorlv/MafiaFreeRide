@@ -134,7 +134,12 @@ local CONFIG = {
     -- jogador dentro deste meio-ângulo. De costas (ou de lado, fora do cone) ele não reage à
     -- arma — só ao OUVRIR o tiro (pânico de tiro continua sem filtro de direção).
     THREAT_NPC_FOV_DEG = 75.0,                -- meio-ângulo da visão do NPC (150° total)
-    THREAT_VEHICLE_DRIVE_CHANCE = 0.6,        -- motorista ameaçado: acelera e foge (senão sai e corre)
+    -- Conversa/cena a dois (WISO com vários participantes): quando um toma medo, os outros da
+    -- mesma interação também tomam, mesmo de costas — viram o parceiro entrar em pânico. Sem
+    -- isto um fugia e o outro continuava "conversando" com o vazio. Atraso por parceiro (ms).
+    THREAT_SPREAD_TO_PARTNERS = true,
+    THREAT_PARTNER_DELAY_MS = 350,
+    THREAT_VEHICLE_DRIVE_CHANCE = 0.6,       -- motorista ameaçado: acelera e foge (senão sai e corre)
     THREAT_VEHICLE_COOLDOWN_S = 15.0,         -- uma reação por carro nesse intervalo
     DISMOUNT_TIMEOUT_MS = 7000,               -- saída nativa não concluiu: força ExitSeatAndTeleportOut (3,5 s interrompia a saída nativa em andamento)
     THREAT_COWER_ABILITY = "/Game/Nero/Abilities/Civilians/GA_PanicInPlace.GA_PanicInPlace_C",
@@ -344,6 +349,7 @@ local P = {
     aimClass = "/Script/Nero.NeroPlayerAimComponent",
     dlSubsysClass = "/Script/Engine.DataLayerSubsystem",
     vehicleClass = "/Script/H13Vehicles.H13Vehicle",
+    pawnClass = "/Script/Engine.Pawn",
     crowdSpawnerClass = "/Script/Nero.NeroCrowdSpawner",
     dismountAction = "/Script/Nero.NeroVehicleDismountAsyncAction",
     npcSpawnerClass = "/Script/Nero.NeroNPCSpawner",
@@ -518,6 +524,24 @@ local function vehicleOfAttachment(civ)
     return nil
 end
 
+-- Montaria do civil (cavaleiro preso por attach a um BP_MountableHorse_*). O cavalo é um pawn
+-- próprio, com movimento e IA dele: soltar o cavaleiro em KeepWorld deixava o cavalo seguir em
+-- frente e o corpo do cavaleiro "flutuando" para trás com a perna de fuga (bug ao vivo
+-- 2026-11-28). Pawn é o critério principal (WISO/anchor nunca é pawn); o nome é reserva.
+local function mountOfAttachment(civ)
+    if not alive(civ) then return nil end
+    local par = nil
+    pcall(function() par = civ:GetAttachParentActor() end)
+    if not alive(par) or isVehicleActor(par) then return nil end
+    local pcls = resolve(P.pawnClass)
+    local okP, isPawn = pcall(function() return pcls ~= nil and par:IsA(pcls) end)
+    if okP and isPawn then return par end
+    local name = nil
+    pcall(function() name = par:GetClass():GetFName():ToString() end)
+    if name and (name:find("Horse", 1, true) or name:find("Mount", 1, true)) then return par end
+    return nil
+end
+
 -- Ator WISO do civil (função nativa do jogo). Retorna nil fora de interação.
 local function getWorldInteraction(civ)
     if not alive(civ) then return nil end
@@ -579,6 +603,8 @@ local function releaseInteraction(civ)
     end
     -- Preso a anchor que não é veículo (docking do WISO, montaria): solta em KeepWorld para o
     -- ragdoll/fuga funcionar. Veículo de verdade fica preso (pose sentada de morte é intencional).
+    -- Montaria só chega aqui pela MORTE (cavaleiro cai); medo/fuga recusam montado antes
+    -- (mountOfAttachment em threatenCivilian/fleeFrom).
     local par = nil
     pcall(function() par = civ:GetAttachParentActor() end)
     if alive(par) and not vehicleOfAttachment(civ) then
@@ -1232,6 +1258,11 @@ function M.fleeFrom(civ, threatLoc)
     end
     if not p or S.dead[p] then
         if p and S.dead[p] then S.fleeDiag[p] = "recusado: morto" end
+        return false
+    end
+    -- Cavaleiro: não solta da sela para correr a pé (o cavalo seguia e o corpo flutuava atrás).
+    if mountOfAttachment(civ) then
+        S.fleeDiag[p] = "recusado: montado"
         return false
     end
     -- JÁ EM FUGA: só atualiza a ameaça/tempo. Nada de StopMovement, ForceToPanic nem recomeço da
@@ -2581,6 +2612,47 @@ local function threatenInVehicle(civ, p, vehicle, fromLoc)
     return how
 end
 
+-- Caminhos dos OUTROS civis na mesma interação (conversa, cena a dois). Lido ANTES do release:
+-- depois de ForceParticipantOutOfSlot o civil já não aponta mais para o WISO. Usa a lista nativa
+-- (GetAllWorldInteractionParticipants) e, se ela não vier pelo UE4SS, varre os slots.
+local function interactionPartnerPaths(civ)
+    local out = {}
+    if not CONFIG.THREAT_SPREAD_TO_PARTNERS then return out end
+    local wi = getWorldInteraction(civ)
+    local lib = cdo(P.wiLibClass)
+    if not (wi and lib) then return out end
+    local selfP, civCls = objPath(civ), resolve(P.civClass)
+    local seen = {}
+    local function add(a)
+        if type(a) == "userdata" and not pcall(function() return a:GetAddress() end) then
+            local ok, v = pcall(function() return a:get() end)
+            a = ok and v or nil
+        end
+        if not alive(a) then return end
+        local okC, isCiv = pcall(function() return civCls ~= nil and a:IsA(civCls) end)
+        if not (okC and isCiv) then return end
+        local ap = objPath(a)
+        if ap and ap ~= selfP and not seen[ap] then seen[ap] = true; out[#out + 1] = ap end
+    end
+    local arr = nil
+    pcall(function() arr = lib:GetAllWorldInteractionParticipants(wi) end)
+    if type(arr) == "table" then
+        for _, e in ipairs(arr) do add(e) end
+    elseif arr ~= nil then
+        pcall(function() arr:ForEach(function(_, e) add(e) end) end)
+    end
+    if #out == 0 then
+        local n = 0
+        pcall(function() n = lib:GetWorldInteractionSlotCount(wi) or 0 end)
+        for i = 0, math.min(n, 8) - 1 do
+            local a = nil
+            pcall(function() a = lib:GetWorldInteractionParticipant(wi, i) end)
+            add(a)
+        end
+    end
+    return out
+end
+
 function M.threatenCivilian(civ, fromLoc)
     if not alive(civ) then return nil end
     if isAlliesActor(civ) then return nil end   -- aliado não é civil: sem medo nem denúncia
@@ -2590,6 +2662,12 @@ function M.threatenCivilian(civ, fromLoc)
         return nil
     end
     if not p or S.dead[p] then return nil end
+    -- Cavaleiro: sem reação à mira. Soltar da sela para encolher/correr a pé deixava o cavalo
+    -- seguir e o corpo flutuando para trás (bug ao vivo 2026-11-28). Tiro ainda mata e derruba.
+    if mountOfAttachment(civ) then
+        S.fleeDiag[p] = "medo recusado: montado"
+        return nil
+    end
     local t = now()
     if S.threat[p] and t - S.threat[p] < CONFIG.THREAT_COOLDOWN_S then return nil end
     S.threat[p] = t
@@ -2606,9 +2684,32 @@ function M.threatenCivilian(civ, fromLoc)
     -- continua e o civil "ignora" a arma apontada).
     local addr = nil
     pcall(function() addr = civ:GetAddress() end)
+    local partners = {}
     if CONFIG.RELEASE_INTERACTION and inWorldInteraction(civ) then
+        partners = interactionPartnerPaths(civ)
         releaseInteraction(civ)
         civ = refetchCiv(civ, p, addr)
+    end
+    -- Parceiros da conversa reagem logo depois (viram o outro entrar em pânico), sem filtro de
+    -- direção. O cooldown do civil já ameaçado impede o eco de volta.
+    local from0 = nil
+    if #partners > 0 and fromLoc then
+        pcall(function() from0 = { X = fromLoc.X, Y = fromLoc.Y, Z = fromLoc.Z } end)
+    end
+    for i, pp in ipairs(partners) do
+        local fromLoc = from0
+        ExecuteInGameThreadWithDelay(CONFIG.THREAT_PARTNER_DELAY_MS * i, function()
+            try("threatPartner", function()
+                if S.dead[pp] then return end
+                local c2 = civsByPath({ [pp] = true })[pp]
+                if alive(c2) then
+                    local r = M.threatenCivilian(c2, fromLoc)
+                    if CONFIG.LOG_HITS then
+                        log("parceiro de interação ameaçado (" .. tostring(r) .. "): " .. (pp:match("[^.]+$") or pp))
+                    end
+                end
+            end)
+        end)
     end
     if not alive(civ) then return nil end
     local how
