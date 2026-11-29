@@ -127,7 +127,32 @@ local CONFIG = {
         job_contact_collections = T("Trabalhos de cobrança", "Debt collection jobs"),
         job_contact_contracts = T("Trabalhos por contrato", "Contract jobs"),
     },
+    -- MafiaFood (ids food_<ponto>): título vem do módulo (nome do ponto, já no idioma do jogo);
+    -- descrição por tipo de ponto. Pontos padrão com título fixo aqui.
+    FOOD_KIND_DESCRIPTIONS = {
+        grocery = T("Compre comida para recuperar a vida", "Buy food to restore health"),
+        stall = T("Lanches e café para viagem", "Snacks and coffee to go"),
+        bar = T("Cerveja, vinho, grappa e café", "Beer, wine, grappa and coffee"),
+    },
+
+    -- Viagem rápida até ícones nossos (provedor com fastTravel = true; ver notes/map-markers.md).
+    -- Confirmação: o botão de ação do banner de descrição do mapa (UNeroUIButtonModel nativo,
+    -- hook /Script em OnButtonAction). O botão é mostrado pelo hook pós de FocusIcon.
+    -- O botão do banner não aparece (o Noesis redesenha; teste do usuário em 2026-11-29). O
+    -- gatilho é a tecla do teclado da ação nativa IA_UIMapIconHoldAction, lida do
+    -- IMC_Default_UI na carga (F neste build), com o mapa aberto e um ícone nosso focado.
+    FT_IMC = "/Game/Nero/Input/MappingContexts/IMC_Default_UI.IMC_Default_UI",
+    FT_KEY_ACTION = "IA_UIMapIconHoldAction",
+    FT_KEY_FALLBACK = "F",          -- se o IMC não for legível ou a tecla não tiver Key.<nome>
+    FT_HOLD_S = 1.0,                -- segurar (se o botão nativo reportar a tecla presa)
+    FT_HOLD_POLL_MS = 100,
+    FT_DESC_SUFFIX = T("  ·  %s: viagem rápida", "  ·  %s: fast travel"),
+    FT_CLOSE_TRIES = 6,             -- GoBack do menu de pausa até despausar (aba -> painel -> jogo)
+    FT_CLOSE_STEP_MS = 250,
 }
+CONFIG.SHOP_TITLES.food_market_sanceleste = T("Mercado de San Celeste", "San Celeste Market")
+CONFIG.SHOP_TITLES.food_market_table = T("Banca da feira", "Market stall")
+CONFIG.SHOP_TITLES.food_bar_galante = T("Bar do Galante", "Galante Bar")
 -- Campos traduzidos de CONFIG trocam de idioma junto com o jogo (MFR.relocalize).
 do
     local mfr = rawget(_G, "MFR")
@@ -239,6 +264,11 @@ CONFIG.MARKERS = S.markers
 -- Recarga por dofile: os ícones já injetados são adotados por AdditionalInfo, mas a
 -- assinatura pode ser de um código anterior; zerar força reaplicar TODOS no próximo tick.
 S.iconSig = {}
+-- Viagem rápida: nada pendente atravessa uma recarga.
+S.ftPending, S.ftFocus, S.ftHolding, S.ftBannerLogged = nil, nil, nil, false
+if type(S.ftIds) ~= "table" then S.ftIds = {} end
+if type(S.iconPos) ~= "table" then S.iconPos = {} end   -- id -> {X,Y} escrito por último
+S.driftFixes = 0
 
 ---------------------------------------------------------------------------
 -- TArray: Append/Remove. UE4SS expõe índice, # e Empty; Add não é documentado,
@@ -624,6 +654,7 @@ local function setIcon(icon, shop, pos, title, desc)
     elseif S.iconErr and S.iconErr[shop.id] then
         S.iconErr[shop.id] = nil
     end
+    if ok then S.iconPos[shop.id] = { X = pos.X, Y = pos.Y } end
     return ok
 end
 
@@ -638,15 +669,26 @@ local function shopList()
     if type(eco) == "table" and type(eco.Shops) == "table" then
         for _, s in ipairs(eco.Shops) do out[#out + 1] = s end
     end
-    for _, name in ipairs({ "MafiaBodyshop", "MafiaGarage" }) do
+    -- MafiaFood: balcões de comida e bebida (os que já têm ícone nativo vêm de fora).
+    -- Entradas com fastTravel = true viram destino de viagem rápida: o provedor precisa expor
+    -- FastTravelCheck(id, inMenu) e FastTravel(id). S.ftIds[id] = nome do provedor.
+    local ftIds = {}
+    for _, name in ipairs({ "MafiaBodyshop", "MafiaGarage", "MafiaFood" }) do
         local api = rawget(_G, name)
         if type(api) == "table" and type(api.Shops) == "function" then
             local ok, list = pcall(api.Shops)
             if ok and type(list) == "table" then
-                for _, s in ipairs(list) do out[#out + 1] = s end
+                for _, s in ipairs(list) do
+                    out[#out + 1] = s
+                    if type(s) == "table" and s.fastTravel == true and s.id
+                        and type(api.FastTravel) == "function" then
+                        ftIds[s.id] = name
+                    end
+                end
             end
         end
     end
+    S.ftIds = ftIds
     -- Marcadores fixos de trabalho: mesma injeção estática das lojas (findOurIcon por id).
     for _, m in ipairs(S.jobMarkers or {}) do out[#out + 1] = m end
     -- MafiaEvents: local/destino do evento ativo (lista vazia sem evento). Diferente dos
@@ -702,8 +744,13 @@ local function shopTitle(shop)
     return CONFIG.SHOP_TITLES[shop.id] or shop.name or shop.id
 end
 local function shopDesc(shop)
-    return CONFIG.SHOP_DESCRIPTIONS[shop.id] or CONFIG.JOB_DESCRIPTIONS[shop.id] or shop.desc
+    local d = CONFIG.SHOP_DESCRIPTIONS[shop.id] or CONFIG.JOB_DESCRIPTIONS[shop.id]
+        or (shop.foodKind and CONFIG.FOOD_KIND_DESCRIPTIONS[shop.foodKind]) or shop.desc
         or T("Loja", "Shop")
+    if S.ftIds and S.ftIds[shop.id] and S.ftKey then
+        d = d .. string.format(CONFIG.FT_DESC_SUFFIX, S.ftKey)
+    end
+    return d
 end
 
 -- Esconde os ícones de evento (MafiaEvents) que saíram da lista: o evento acabou ou trocou de
@@ -744,8 +791,22 @@ local function ensureIcons(arr, outer)
             local sig = string.format("%.1f,%.1f|%s|%s|%s|%s", pos.X, pos.Y, title, desc,
                 tostring(S.enabled), tostring(S.markers))
             if valid(icon) then
-                if S.iconSig[shop.id] ~= sig then
+                -- O jogo recalcula X/Y dos ícones do cache (visto em 2026-11-29: os nossos
+                -- voltavam para ~4092/5460, a origem do mundo projetada). A assinatura sozinha
+                -- não percebe isso; a posição atual também entra na decisão.
+                local drift = false
+                pcall(function()
+                    drift = math.abs(icon.XPosition - pos.X) > 1 or math.abs(icon.YPosition - pos.Y) > 1
+                end)
+                if drift or S.iconSig[shop.id] ~= sig then
                     if setIcon(icon, shop, pos, title, desc) then
+                        if drift and S.iconSig[shop.id] == sig then
+                            S.driftFixes = (S.driftFixes or 0) + 1
+                            if S.driftFixes <= 3 or S.driftFixes % 50 == 0 then
+                                log(string.format("posição de %s reposta (o jogo moveu o ícone; %d reposições)",
+                                    shop.id, S.driftFixes))
+                            end
+                        end
                         S.iconSig[shop.id] = sig
                         updated = updated + 1
                     end
@@ -764,6 +825,23 @@ local function ensureIcons(arr, outer)
                         end
                     end
                 end
+            end
+        end
+    end
+    -- Ícones nossos cujo id saiu da lista (ex.: barraca removida do config.ini): esconde.
+    -- Eventos têm a regra própria acima. Limpa a assinatura para voltar se o id reaparecer.
+    local live = {}
+    for _, shop in ipairs(shops) do if shop.id then live[markerFor(shop.id)] = true end end
+    for i = 1, arrayLen(arr) do
+        local e = arr[i]
+        if isOurIcon(e) then
+            local a, vis = nil, false
+            pcall(function() a = e.AdditionalInfo:ToString(); vis = e.bIsVisible end)
+            local id = a and a:sub(#CONFIG.MARKER_KEY + 2)
+            if a and not live[a] and vis and not S.eventIds[id] then
+                pcall(function() e.bIsActive = false; e.bIsVisible = false end)
+                S.iconSig[id] = nil
+                log("ícone sem loja escondido: " .. tostring(id))
             end
         end
     end
@@ -884,6 +962,7 @@ end
 -- Tick
 ---------------------------------------------------------------------------
 local registerMapHook -- definido abaixo; o tick tenta registrar de novo se falhou
+local ftStep          -- viagem rápida (seção própria, abaixo)
 
 local function tick()
     if worldChanged() then
@@ -902,6 +981,8 @@ local function tick()
         return
     end
     if not getPlayer() then S.status = "sem jogador"; return end
+    -- Viagem pedida no mapa: se os passos adiados não fecharam o menu, viaja ao despausar.
+    if S.ftPending and not gamePaused() and os.clock() - S.ftPending.at > 1 then try("viagem rápida", ftStep) end
     if gamePaused() then S.status = "jogo pausado"; return end
 
     -- Caminho normal: NotifyOnNewObject. A busca foi uma no load (e, se falhou, uma única
@@ -966,6 +1047,14 @@ registerMapHook = function()
         if not ok or not valid(dm) then return end
         S.dataModel, S.dmAddr = dm, addrOf(dm)
         S.needCalib = true
+        -- O tick não roda com o jogo pausado (mapa aberto): reposiciona os nossos já aqui,
+        -- no cache e no array do data model (só escreve nos que saíram do lugar).
+        pcall(function()
+            local cache = currentCache()
+            if cache then ensureIcons(cache, S.ctrl) end
+            local arr = dm.MapIcons
+            if arr then ensureIcons(arr, dm) end
+        end)
     end
     local ok, a, b = pcall(RegisterHook, key, pre, post)
     if ok then
@@ -974,6 +1063,344 @@ registerMapHook = function()
     else
         log("não consegui registrar o hook do mapa: " .. tostring(a))
     end
+end
+
+---------------------------------------------------------------------------
+-- Viagem rápida até os nossos ícones (build 24975580, ver notes/map-markers.md)
+--
+-- O que é nativo: o mapa confirma a viagem pelo botão de ação do banner de descrição
+-- (UMapIconDescriptionDataModel.MapIconActionButton / MapIconActionHoldButton, ambos
+-- UNeroUIButtonModel). O controller C++ então publica Msg.NeroUI.Map.FastTravelAction
+-- (FNeroUIFastTravelActionMessageData { FName LocationID }) para o BP_FastTravelManager, que
+-- procura o LocationID no TMap TeleportLocations (proibido ler). A ação de cada ícone
+-- (EMapIconAction) fica num campo NÃO refletido do UMapIconData, então os nossos ícones têm
+-- ação None e o handler nativo não faz nada com eles.
+--
+-- O que este módulo faz: o botão do banner não aparece para os nossos (o Noesis redesenha).
+-- O hook pós /Script em FocusIcon guarda o ícone nosso focado; a tecla do teclado da ação
+-- nativa IA_UIMapIconHoldAction (lida do IMC_Default_UI: F) é registrada por RegisterKeyBind e,
+-- com o mapa aberto e um ícone nosso focado, pede a viagem: fecha o menu de pausa (GoBack do
+-- view model) e, já despausado, chama o provedor (MafiaFood.FastTravel: checagens, fade nativo,
+-- teleporte a pé no chão). Hook pós em MapIconData:OnLoaded repõe X/Y dos nossos.
+---------------------------------------------------------------------------
+local function iconShopId(icon)
+    if not isOurIcon(icon) then return nil end
+    local s = nil
+    pcall(function() s = icon.AdditionalInfo:ToString() end)
+    if type(s) ~= "string" then return nil end
+    return s:sub(#CONFIG.MARKER_KEY + 2)
+end
+
+local function ftProvider(shopId)
+    local name = shopId and S.ftIds and S.ftIds[shopId]
+    if not name then return nil end
+    local api = rawget(_G, name)
+    if type(api) == "table" and type(api.FastTravel) == "function" then return api, name end
+    return nil
+end
+
+local function ftToast(text, kind)
+    local ui = rawget(_G, "MafiaUI")
+    if type(ui) == "table" and type(ui.Toast) == "function" then pcall(ui.Toast, text, 3, kind or "warn") end
+end
+
+-- O data model guardado só é usado se ainda for um PauseMenuMapTabDataModel no mesmo endereço.
+local function liveDataModel()
+    local dm = S.dataModel
+    if not valid(dm) or addrOf(dm) ~= S.dmAddr then return nil end
+    local cls = nativeClass("/Script/NeroUI.PauseMenuMapTabDataModel")
+    local ok, isA = pcall(function() return cls and dm:IsA(cls) end)
+    if not (ok and isA == true) then return nil end
+    return dm
+end
+
+local function bannerButtons(dm)
+    local banner, a, h = nil, nil, nil
+    pcall(function() banner = dm.DescriptionBanner end)
+    if not valid(banner) then return nil end
+    pcall(function() a = banner.MapIconActionButton end)
+    pcall(function() h = banner.MapIconActionHoldButton end)
+    return banner, valid(a) and a or nil, valid(h) and h or nil
+end
+
+local function buttonInfo(b)
+    if not valid(b) then return "nil" end
+    local t, ia, vis, en, hold = "?", "?", "?", "?", "?"
+    pcall(function() t = b.Title:ToString() end)
+    pcall(function() ia = b.InputAction:ToString() end)
+    pcall(function() vis = tostring(b.bIsVisible) end)
+    pcall(function() en = tostring(b.bIsEnabled) end)
+    pcall(function() hold = tostring(b.bIsHoldButton) end)
+    return string.format("'%s' input=%s vis=%s en=%s hold=%s", t, ia, vis, en, hold)
+end
+
+-- Ícone focado no data model (bIsFocused é refletido). Só roda no aperto de um botão.
+local function focusedIcon(dm)
+    local arr = nil
+    pcall(function() arr = dm.MapIcons end)
+    for i = 1, arrayLen(arr) do
+        local e = arr[i]
+        if valid(e) then
+            local f = false
+            pcall(function() f = e.bIsFocused end)
+            if f == true then return e end
+        end
+    end
+    return nil
+end
+
+-- Tecla da viagem: a do teclado da ação nativa IA_UIMapIconHoldAction no IMC_Default_UI (lida uma
+-- vez na carga; o asset é carregado com a UI). Nome de tecla sem Key.<nome> no UE4SS -> fallback.
+local function resolveFtKey()
+    local found = nil
+    pcall(function()
+        local imc = StaticFindObject(CONFIG.FT_IMC)
+        if not valid(imc) then return end
+        local m = imc.Mappings
+        for i = 1, #m do
+            local e = m[i]
+            local an, kn = nil, nil
+            -- Mapeamento sem ação: Action nulo. GetFName num UObject nulo derruba o jogo
+            -- (crash de 2026-11-29 13:34:43, pcall não protege): valid() antes.
+            local act = nil
+            pcall(function() act = e.Action end)
+            if valid(act) then pcall(function() an = act:GetFName():ToString() end) end
+            if an == CONFIG.FT_KEY_ACTION then
+                pcall(function() kn = e.Key.KeyName:ToString() end)
+                if type(kn) == "string" and not kn:find("^Gamepad") and not kn:find("Mouse") then
+                    found = kn
+                    return
+                end
+            end
+        end
+    end)
+    local source = "IMC_Default_UI"
+    if not (found and Key and Key[found:upper()]) then
+        if found then log("tecla nativa " .. found .. " sem Key.<nome> no UE4SS; usando " .. CONFIG.FT_KEY_FALLBACK) end
+        found, source = CONFIG.FT_KEY_FALLBACK, "fallback"
+    end
+    S.ftKey, S.ftKeySource = found:upper(), source
+    log(string.format("viagem rápida: tecla %s (%s, ação %s)", S.ftKey, source, CONFIG.FT_KEY_ACTION))
+end
+
+-- Estado do botão nativo de segurar (o C++ pode atualizá-lo com a tecla presa, mesmo oculto).
+local function holdState(dm)
+    local _, _, h = bannerButtons(dm)
+    if not h then return nil end
+    local held, prog = nil, nil
+    pcall(function() held = h.bIsButtonHeld; prog = h.PressAndHoldProgress end)
+    return held, prog
+end
+
+local function closePauseMenu()
+    local ctrl = S.ctrl
+    if not valid(ctrl) then return false, "sem controller" end
+    local presenter, vm = nil, nil
+    pcall(function() presenter = ctrl:GetOuter() end)
+    if not valid(presenter) then return false, "sem presenter" end
+    pcall(function() vm = presenter.BaseViewModel end)
+    if not valid(vm) then return false, "sem view model" end
+    local ok, err = pcall(function() vm:GoBack() end)
+    return ok, err
+end
+
+local function scheduleFtStep(ms)
+    local gen = rawget(_G, "MAFIAMAP_GEN") or 0
+    local ok, err = pcall(ExecuteInGameThreadWithDelay, ms, function()
+        if gen ~= (rawget(_G, "MAFIAMAP_GEN") or 0) then return end
+        try("viagem rápida", ftStep)
+    end)
+    if not ok then log("não agendei o passo da viagem rápida: " .. tostring(err)) end
+end
+
+ftStep = function()
+    local p = S.ftPending
+    if not p then return end
+    if os.clock() - p.at > 60 then S.ftPending = nil; log("viagem rápida expirou (mapa não fechou)"); return end
+    if gamePaused() then
+        if p.tries >= CONFIG.FT_CLOSE_TRIES then
+            -- Sem fechar pelo código: a viagem acontece quando o jogador fechar o mapa (tick).
+            if not p.warned then p.warned = true; log("não fechei o menu de pausa; viajo ao fechar o mapa") end
+            return
+        end
+        p.tries = p.tries + 1
+        local ok, err = closePauseMenu()
+        if not ok then log("GoBack do menu de pausa: " .. tostring(err)) end
+        scheduleFtStep(CONFIG.FT_CLOSE_STEP_MS)
+        return
+    end
+    S.ftPending = nil
+    if not p.ok then ftToast(p.why); return end
+    local api = ftProvider(p.id)
+    if not api then log("viagem rápida: provedor sumiu para " .. tostring(p.id)); return end
+    local ok, a, b = pcall(api.FastTravel, p.id)
+    if not ok then log("ERRO na viagem rápida: " .. tostring(a)) elseif a ~= true then log("viagem rápida não saiu: " .. tostring(b)) end
+end
+
+--- Pedido de viagem (confirmação no mapa ou teste). Checa já (no menu) e viaja ao despausar.
+local function requestFastTravel(shopId, source)
+    if S.ftPending then return false, "viagem já pedida" end
+    local api, name = ftProvider(shopId)
+    if not api then return false, "ícone sem viagem rápida" end
+    local ok, why = true, nil
+    if type(api.FastTravelCheck) == "function" then
+        local okC, a, b = pcall(api.FastTravelCheck, shopId, true)
+        ok, why = okC and a == true, okC and b or "erro na checagem"
+    end
+    S.ftPending = { id = shopId, ok = ok, why = why, tries = 0, at = os.clock() }
+    log(string.format("viagem rápida pedida (%s): %s via %s%s", tostring(source), shopId, name,
+        ok and "" or (" — recusada: " .. tostring(why))))
+    scheduleFtStep(80)
+    return true
+end
+
+local function onFocusIcon(ctx, iconParam)
+    local dm, icon = nil, nil
+    pcall(function() dm = ctx:get() end)
+    pcall(function() icon = iconParam:get() end)
+    if not valid(dm) then return end
+    if not (S.dataModel and addrOf(S.dataModel) == addrOf(dm)) then S.dataModel, S.dmAddr = dm, addrOf(dm) end
+    local id = valid(icon) and iconShopId(icon) or nil
+    if id and ftProvider(id) and S.enabled then
+        S.ftFocus = id
+        if not S.ftBannerLogged then
+            S.ftBannerLogged = true
+            local _, a, h = bannerButtons(dm)
+            log("banner do mapa: ação " .. buttonInfo(a) .. " | segurar " .. buttonInfo(h))
+        end
+    else
+        S.ftFocus = nil
+    end
+end
+
+local function onUnfocusIcon(_, iconParam)
+    local icon = nil
+    pcall(function() icon = iconParam:get() end)
+    local id = valid(icon) and iconShopId(icon) or nil
+    if id and id == S.ftFocus then S.ftFocus = nil end
+end
+
+-- O jogo recalcula X/Y do ícone ao carregar (UMapIconData:OnLoaded, nativo): repõe os nossos.
+local function onIconLoaded(ctx)
+    local icon = nil
+    pcall(function() icon = ctx:get() end)
+    local id = valid(icon) and iconShopId(icon) or nil
+    local p = id and S.iconPos[id]
+    if not p then return end
+    pcall(function() icon.XPosition = p.X; icon.YPosition = p.Y end)
+end
+
+--- Ícone nosso com viagem focado no mapa aberto, ou nil, motivo. Nada com o mapa fechado,
+--- sem foco nosso ou com um ícone nativo focado.
+local function focusedFtId()
+    if not S.enabled then return nil, "desligado" end
+    if not gamePaused() then return nil, "mapa fechado" end
+    local dm = liveDataModel()
+    if not dm then return nil, "sem data model" end
+    local vis = true
+    pcall(function() vis = dm.IsMapVisible end)
+    if vis == false then return nil, "mapa invisível" end
+    local ctrl, presenter, vm = S.ctrl, nil, nil
+    if not valid(ctrl) then return nil, "sem controller" end
+    pcall(function() presenter = ctrl:GetOuter() end)
+    if not valid(presenter) then return nil, "sem presenter" end
+    pcall(function() vm = presenter.BaseViewModel end)
+    if not valid(vm) then return nil, "menu de pausa fechado" end
+    local icon = focusedIcon(dm)
+    local id
+    if icon then id = iconShopId(icon) else id = S.ftFocus end -- foco ilegível: último FocusIcon nosso
+    if not id then return nil, "foco não é nosso" end
+    if not ftProvider(id) then return nil, "ícone sem viagem" end
+    return id, dm
+end
+
+-- Tecla apertada (game thread). Se o botão nativo de segurar reportar a tecla presa, exige
+-- FT_HOLD_S segurando; se não reportar nada em 300 ms, vale o aperto (modo "toque").
+local function onFtKey()
+    if S.ftPending or S.ftHolding then return end
+    local id, why = focusedFtId()
+    if not id then
+        if S.ftFocus then log("tecla da viagem ignorada: " .. tostring(why)) end
+        return
+    end
+    local gen = rawget(_G, "MAFIAMAP_GEN") or 0
+    local t0, sawHeld = os.clock(), false
+    S.ftHolding = id
+    local poll
+    poll = function()
+        if gen ~= (rawget(_G, "MAFIAMAP_GEN") or 0) then S.ftHolding = nil; return end
+        local nowId, ndm = focusedFtId()
+        if nowId ~= id then S.ftHolding = nil; return end
+        local held, prog = holdState(ndm)
+        local dt = os.clock() - t0
+        if held == true then sawHeld = true end
+        if sawHeld then
+            if held ~= true then S.ftHolding = nil; return end -- soltou antes do tempo
+            if dt >= CONFIG.FT_HOLD_S or (type(prog) == "number" and prog >= 0.99) then
+                S.ftHolding, S.ftMode = nil, "segurar"
+                requestFastTravel(id, "tecla (segurar)")
+                return
+            end
+        elseif dt >= 0.3 then
+            S.ftHolding, S.ftMode = nil, "toque"
+            requestFastTravel(id, "tecla (toque)")
+            return
+        end
+        ExecuteInGameThreadWithDelay(CONFIG.FT_HOLD_POLL_MS, function()
+            local ok, err = pcall(poll)
+            if not ok then S.ftHolding = nil; log("ERRO ao segurar a tecla: " .. tostring(err)) end
+        end)
+    end
+    local ok, err = pcall(poll)
+    if not ok then S.ftHolding = nil; log("ERRO ao segurar a tecla: " .. tostring(err)) end
+end
+
+-- Uma inscrição por tecla no processo (RegisterKeyBind não tem remoção); a recarga troca só o
+-- despacho em _G.MAFIAMAP_DISPATCH. O callback do UE4SS roda fora do game thread: corpo mínimo.
+local function registerFtKey()
+    _G.MAFIAMAP_DISPATCH = rawget(_G, "MAFIAMAP_DISPATCH") or {}
+    _G.MAFIAMAP_DISPATCH.ft = function() try("tecla da viagem", onFtKey) end
+    _G.MAFIAMAP_KEYS = rawget(_G, "MAFIAMAP_KEYS") or {}
+    local k = S.ftKey
+    if not k or _G.MAFIAMAP_KEYS[k] then return end
+    local ok, err = pcall(RegisterKeyBind, Key[k], function()
+        ExecuteInGameThread(function()
+            local d = rawget(_G, "MAFIAMAP_DISPATCH")
+            if type(d) == "table" and type(d.ft) == "function" then d.ft() end
+        end)
+    end)
+    if ok then _G.MAFIAMAP_KEYS[k] = true; log("tecla " .. k .. " registrada para a viagem rápida")
+    else log("RegisterKeyBind " .. k .. " falhou: " .. tostring(err)) end
+end
+
+local function registerFastTravelHooks()
+    local gen = rawget(_G, "MAFIAMAP_GEN") or 0
+    local prev = rawget(_G, "MAFIAMAP_FT_HOOKS")
+    if prev and prev.gen == gen then return end
+    if prev and type(prev.list) == "table" then
+        for _, hk in ipairs(prev.list) do pcall(UnregisterHook, hk.key, hk.pre, hk.post) end
+    end
+    local list = {}
+    local function add(key, fn)
+        local function cb(...)
+            if gen ~= (rawget(_G, "MAFIAMAP_GEN") or 0) then return end
+            local ok, err = pcall(fn, ...)
+            if not ok then log("ERRO no hook " .. key .. ": " .. tostring(err)) end
+        end
+        local ok, preId, postId = pcall(RegisterHook, key, function() end, cb)
+        if ok then
+            list[#list + 1] = { key = key, pre = preId, post = postId }
+        else
+            log("hook da viagem rápida falhou (" .. key .. "): " .. tostring(preId))
+        end
+    end
+    -- Todos pós. O hook em NeroUIButtonModel:OnButtonAction saiu: nunca disparou no teste do
+    -- usuário (o botão do banner fica oculto para ícones com ação None).
+    add("/Script/NeroUI.PauseMenuMapTabDataModel:FocusIcon", onFocusIcon)
+    add("/Script/NeroUI.PauseMenuMapTabDataModel:UnfocusIcon", onUnfocusIcon)
+    add("/Script/NeroUI.MapIconData:OnLoaded", onIconLoaded)
+    _G.MAFIAMAP_FT_HOOKS = { gen = gen, list = list }
+    log("hooks da viagem rápida: " .. #list .. "/3")
 end
 
 ---------------------------------------------------------------------------
@@ -1031,11 +1458,31 @@ _G.MAFIAMAP_loop = handle
 
 registerControllerNotify()
 registerMapHook()
+resolveFtKey()
+registerFastTravelHooks()
+registerFtKey()
 searchControllerAtLoad()
 
 _G.MafiaMapMarkers = {
     State = S,
     Config = CONFIG,
+    -- Viagem rápida: ids habilitados, pedido manual (mesmo caminho da confirmação no mapa,
+    -- sem o banner) e estado dos hooks.
+    FastTravelIds = function()
+        shopList()
+        local out = {}
+        for id, name in pairs(S.ftIds or {}) do out[#out + 1] = id .. "=" .. name end
+        table.sort(out)
+        return out
+    end,
+    RequestFastTravel = function(shopId) return requestFastTravel(shopId, "API") end,
+    FastTravelStatus = function()
+        local hk = rawget(_G, "MAFIAMAP_FT_HOOKS")
+        return { hooks = hk and #hk.list or 0, hooksGen = hk and hk.gen, gen = _G.MAFIAMAP_GEN,
+                 focus = S.ftFocus, pending = S.ftPending and S.ftPending.id, key = S.ftKey,
+                 keySource = S.ftKeySource, keyRegistered = (rawget(_G, "MAFIAMAP_KEYS") or {})[S.ftKey or ""] == true,
+                 mode = S.ftMode, driftFixes = S.driftFixes }
+    end,
     Status = function() return S.status, S.affine, S.pairs, S.calibResidual end,
     Refresh = function() try("refresh", tick); return S.status end,
     Calibrate = function() local ok = calibrate(true); return ok, S.status end,

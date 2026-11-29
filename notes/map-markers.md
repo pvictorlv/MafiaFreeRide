@@ -200,3 +200,108 @@ Vazio ou ausente = sem marcador; valor malformado vai para o log. `parseJobMarke
 um entra em `shopList()` como `{id="job_<chave>", loc}` e usa a mesma injeção estática das lojas
 (`ensureIcons`/`setIcon`). Nome em `SHOP_TITLES.job_*`, descrição em `JOB_DESCRIPTIONS.job_*`,
 bilíngues por `T`. Mudar o ini exige reiniciar o jogo, como as outras opções do módulo.
+
+## Viagem rápida até os nossos ícones (2026-11-29, build 24975580)
+
+### Mecanismo nativo (dump `NeroUI.hpp` + leitura ao vivo)
+
+- A ação de um ícone é `EMapIconAction` (`None`, `FastTravel`, `ShowInCollection`,
+  `RaceTrackMode`, `FreeFormRaceTrackMode`), guardada num campo **não refletido** do
+  `UMapIconData` (há buracos em 0xA0 e 0xD1..0x120 do layout). Não dá para marcar o nosso
+  ícone como `FastTravel` pelo Lua. O `bIsFastTravel` existe só no payload
+  `FNeroUIMapIconMessageData` que o `BP_FastTravelManager` manda em `Msg.NeroUI.Map.IconActivated`.
+- O banner de descrição do mapa (`UPauseMenuMapTabDataModel.DescriptionBanner`,
+  `UMapIconDescriptionDataModel`) tem `MapIconActionButton` e `MapIconActionHoldButton`
+  (`UNeroUIButtonModel`: `Title`, `InputAction`, `bIsVisible`, `bIsEnabled`, `bIsHoldButton`,
+  `PressAndHoldProgress`). O UFunction nativo que roda ao confirmar é
+  **`/Script/NeroUI.NeroUIButtonModel:OnButtonAction`** (recebe só o botão; o ícone é o focado,
+  `UMapIconData.bIsFocused`, ou o último `FocusIcon(Icon)`).
+- Depois disso o C++ publica `Msg.NeroUI.Map.FastTravelAction` com
+  `FNeroUIFastTravelActionMessageData { FName LocationID }` e o `BP_FastTravelManager` procura o
+  `LocationID` no TMap `TeleportLocations` (proibido ler). Esse caminho é C++/BP sem UFunction
+  `/Script` intermediário; com ação `None` o nosso ícone não entra nele.
+- Bloqueio nativo: tag `Character.FastTravelDisabled`
+  (`UH13CharacterGlobalSettings.BlockFastTravelTag` = `BP_PauseMenuPresenter.TagToDisableFastTravel`).
+- Fechar o menu: `UBaseViewModel:GoBack()` no `BaseViewModel` do presenter
+  (`PauseMenuMapTabController:GetOuter()` = `BP_PauseMenuPresenter_C`). Com o menu fechado o
+  view model é inválido.
+
+### Rota escolhida (a, adaptada)
+
+1. Hook pós `/Script/NeroUI.PauseMenuMapTabDataModel:FocusIcon`: se o ícone é nosso e o
+   provedor marcou `fastTravel = true` (`S.ftIds`), põe `Title = "Viagem rápida"`,
+   `bIsVisible/bIsEnabled = true` no botão de segurar (ou no de toque, se faltar) e loga uma vez
+   o estado dos dois botões (`banner do mapa: ...`). `UnfocusIcon` esconde o botão que nós mostramos.
+2. Hook pré `/Script/NeroUI.NeroUIButtonModel:OnButtonAction`: se o botão é um dos dois do
+   banner do data model vivo e o ícone focado é nosso, `requestFastTravel(id)`. Loga os 12
+   primeiros botões apertados com o mapa aberto (`botão do mapa: ...`), para o diagnóstico.
+   O handler nativo não é bloqueado (o UE4SS não pula o original); com ação `None` ele não viaja.
+3. `requestFastTravel`: checa no ato (`FastTravelCheck(id, true)`), depois, fora do callback
+   do Noesis (`ExecuteInGameThreadWithDelay` 80 ms), chama `GoBack` até 6 vezes (250 ms) até o
+   jogo despausar. Se não fechar, a viagem acontece quando o jogador fechar o mapa (o tick de 2 s
+   confere `S.ftPending`, que expira em 60 s). Despausado: toast da recusa ou `FastTravel(id)`
+   do provedor (MafiaFood: fade, teleporte a pé, chão; ver `notes/food.md`).
+
+Configuração: `[food] fast_travel_kinds = stall`. API: `FastTravelIds()`, `RequestFastTravel(id)`
+(mesmo caminho, sem o banner), `FastTravelStatus()`.
+
+### Verificado ao vivo (canal z)
+
+- Os três hooks registram (`hooks da viagem rápida: 3/3`); `StaticFindObject` acha
+  `OnButtonAction`, `FocusIcon`, `GoBack` e `StartCameraFade`.
+- 10 ids habilitados (`food_market_table` + 9 `food_stall_*`); bares e o mercado não.
+- `RequestFastTravel('food_market_table')` com o jogador no carro: pedido logado, passo adiado
+  rodou e recusou com "Leave the vehicle to fast travel"; nada pendente depois.
+
+### Não verificado (precisa do mapa aberto, que a ponte não abre)
+
+- Se o Noesis redesenha o botão com a escrita feita no hook pós do `FocusIcon` (pode ser que o
+  C++ reescreva o banner depois e o botão não apareça para o nosso ícone).
+- Se `FocusIcon`/`OnButtonAction` passam por ProcessEvent (o hook só vê chamadas refletidas).
+- Se `GoBack` fecha o menu ou só volta da aba para o painel (por isso as 6 tentativas).
+- Plano B se o botão não aparecer: o log `botão do mapa:` mostra quais botões disparam; dá para
+  usar o `PinButton` ou um atalho próprio no lugar, documentando aqui.
+
+### Achado lateral (corrigido)
+
+O `Dump()` mostrava todos os ícones `food_*` em X/Y = 4092,0/5460,6, embora `S.iconSig`
+guardasse o valor escrito (ex.: 3952,9/5023,3): o jogo recalcula X/Y dos ícones do cache em
+algum momento (provavelmente ao abrir o mapa) a partir de um campo de mundo não refletido, que é
+zero nos nossos. A assinatura não percebia. Agora `ensureIcons` também compara a posição atual
+(desvio > 1 reaplica) e o hook pós de `OnMapInitialized` reposiciona na hora, porque o tick não
+roda com o jogo pausado. Verificado: depois da recarga, 18 ícones voltaram ao lugar e o tick
+seguinte não reescreveu nada (sem briga com o jogo com o mapa fechado). Com o mapa aberto, não
+verificado.
+
+### Revisão 2026-11-29 (tarde): gatilho por tecla
+
+O teste do usuário mostrou que o botão do banner nunca aparece para os nossos ícones (log:
+`ação '' input=IA_UIMapIconAction vis=false ... | segurar '' input=IA_UIMapIconHoldAction vis=false
+... hold=true` a cada foco; o Noesis redesenha) e que `OnButtonAction` nunca disparou. Os dois
+saíram do código. Substitui a rota 1-2 acima:
+
+- **Tecla**: a do teclado da ação nativa `IA_UIMapIconHoldAction`, lida do
+  `/Game/Nero/Input/MappingContexts/IMC_Default_UI` (129 mapeamentos; lidos ao vivo:
+  `IA_UIMapIconHoldAction` = **F** e `Gamepad_FaceButton_Bottom`; `IA_UIMapIconAction` = F;
+  `IA_UIMapIconPin` = R; `IA_UIMapTeleport` = T). Na carga do jogo o IMC ainda não existe, então
+  `resolveFtKey` cai no fallback `F`, que é a mesma tecla. Com o nosso ícone focado a ação nativa
+  não faz nada (ação `None`), então não há conflito.
+- `RegisterKeyBind(Key.F)` uma vez por processo (`_G.MAFIAMAP_KEYS`), corpo mínimo com
+  `ExecuteInGameThread` para `_G.MAFIAMAP_DISPATCH.ft` (a recarga troca só o despacho).
+- `onFtKey` só age com: módulo ligado, jogo pausado, data model vivo (mesmo endereço e classe),
+  `IsMapVisible`, view model do menu de pausa válido e o ícone **focado** (`bIsFocused`) sendo nosso
+  com viagem. Ícone nativo focado, mapa fechado ou sem foco nosso: nada.
+- Segurar: lê `bIsButtonHeld`/`PressAndHoldProgress` do botão nativo de segurar a cada 100 ms. Se ele
+  reportar a tecla presa, exige 1 s (soltar antes cancela); se não reportar nada em 300 ms, vale o
+  toque. O modo usado fica em `FastTravelStatus().mode`.
+- Descrição do ícone: "· F: viagem rápida" / "· F: fast travel".
+- Hook pós `/Script/NeroUI.MapIconData:OnLoaded` repõe X/Y dos nossos (o jogo os recalcula a partir
+  do campo de mundo oculto, que é zero: era esse o ícone "no meio do nada", ver Achado lateral).
+- Ícones nossos cujo id saiu da lista (ex.: barraca removida do ini) são escondidos no tick.
+
+**Crash 2026-11-29 13:34:43** (access violation em `UObjectBase::setup_member_functions`, 0x18): o
+primeiro `resolveFtKey` chamava `e.Action:GetFName()` sem `valid()`; algum mapeamento do IMC tem
+`Action` nulo e o `pcall` não protege. Corrigido (`valid(act)` antes) e o bundle refeito. A sessão
+viva parou aí: o reload com a correção **não** foi testado em jogo. Na partida seguinte (13:35:31) o
+log mostrou `tecla F (fallback)`, `hooks 3/3`, `tecla F registrada` (IMC ainda não carregado, por
+isso a linha com o bug não rodou).

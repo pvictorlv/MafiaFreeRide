@@ -168,3 +168,53 @@ porque fazem `mhTick` síncrono (FindAllOf e escrita no view model).
   slot 1 (mesmo com SUBS desligado); polícia e gangue seguem como subs se couber em `MAX_SUBS`.
 - Missão nativa usando o HUD: modo passivo como antes; o objetivo não aparece até o HUD ficar livre.
 - Com o HUD de missão desligado no F12, nada aparece (sem fallback).
+
+## Destino nativo (marcador 3D + GPS) — provado ao vivo (2026-11-29, canal x)
+
+API: `_G.MafiaUI.SetDestination(ownerId, {X,Y,Z}, label?)`, `ClearDestination(ownerId)`,
+`DestinationOwner()` (`mods/lua/MafiaUI/Scripts/main.lua`, seção "Destino nativo"). Último dono
+ganha; Clear só do dono atual. Idempotente (recria só se o ponto andar > 3 m). `label` é só
+diagnóstico: o marcador nativo não tem rótulo e o texto do objetivo continua do `SetObjective`.
+
+### Caminho (o mesmo dos desafios do Free Ride)
+
+1. `world:SpawnActor(/Script/Engine.TargetPoint, loc, rot0)` — o alvo do marcador.
+2. `LoadAsset("/Game/Nero/Plotline/FreeRide/fr_010/BPFL_FreerideChallengeUtility.BPFL_FreerideChallengeUtility_C")`
+   (classe fixada no RootSet) → `GetCDO()` →
+   `StartFreerideVIPObjective("MafiaUI_Destination", FText(""), targetPoint, world)`.
+   O `BP_ObjectiveMarkerPresenter_C` (em `BP_GameUI_C`) cria um `ObjectiveMarkerData` em
+   `ObjectiveMarkerViewModel.Elements` (`ObjectiveType=5`, `DistanceText` "135m" atualizado pelo
+   jogo, seta na borda quando fora da tela).
+3. GPS: `ANeroGPSManager` (`BP_GPSManager_C`, achado por `GetAllActorsOfClass`, nunca guardado)
+   `SetDestination(FVector)` → `EndNodeName = BP_Sign_Post202/73` (rota pelas placas da estrada).
+4. Remover: `K2_DestroyActor` no TargetPoint tira o elemento (0 elementos ~1 s depois) e
+   `RemoveDestination()` zera o `EndNodeName`. **`CompleteFreerideObjective` não tira o marcador**
+   e deixa o texto nativo com visibilidade falsa, o que trava o MissionHUD em modo passivo: não usar.
+
+### Por que texto vazio
+
+Com texto (`FText("Escolte até o destino")`) o jogo escreveu o objetivo com o ícone nativo, mas o
+MissionHUD viu um texto que não escreveu e entrou em modo passivo (sumiu o subtítulo de distância).
+Com `FText("")` o MissionHUD segue ativo e o objetivo/sub do `SetObjective` aparecem normais.
+
+### Verificado ao vivo
+
+- Marcador 3D com distância: capturas `production/qa/evidence/events-2026-11-29/`
+  `17-native-destination-marker.png` (texto nativo, sondagem), `18-native-destination-empty-label.png`,
+  `19-setdestination-api.png` (API direta, 100 m), `20-events-destination-wired.png` (via
+  MafiaEvents, 120 m). Limpeza: 0 elementos, GPS `None`, `DestinationOwner()=nil`.
+- Recarga por `dofile` do `ui.lua`: limpa o destino da carga anterior (mesmo mundo).
+- Sem crash em nenhuma etapa (spawn, VIP, destroy, GPS).
+
+### Não verificado / ressalvas
+
+- **Bússola**: `CompassViewModel.CompassVisibility` ficou `false`; o objetivo VIP não liga a
+  bússola. Nada aparece nela.
+- **Mapa**: o ícone de mapa continua sendo o provider `Shops()` do MafiaMapMarkers; o destino não
+  vira o pino de mapa do jogador (`PauseMenuMapTabController.PinnedTargetPoint` não é tocado).
+- **Placas do GPS**: rota calculada (`EndNodeName`), mas o destaque visual das placas não foi
+  observado na tela.
+- `RemoveDestination` também apaga uma rota do GPS que o jogador tivesse marcado no mapa.
+- Troca de mundo/morte: o destino é esquecido sem tocar (`worldAddr`); a detecção é por endereço
+  do UWorld, o mesmo padrão dos outros widgets do MafiaUI.
+- O marcador não some sozinho em missão nativa; o MafiaEvents já aborta eventos em missão.

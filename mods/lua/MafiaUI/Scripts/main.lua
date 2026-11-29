@@ -3413,9 +3413,142 @@ local function clearObjective(ownerId)
 end
 
 ---------------------------------------------------------------------------
+-- Destino nativo de outros mods (marcador 3D com distância + GPS das placas)
+---------------------------------------------------------------------------
+-- Provado ao vivo em 29/11 (notes/native-hud.md, "Destino nativo"):
+--  * marcador: TargetPoint nosso + BPFL_FreerideChallengeUtility_C:StartFreerideVIPObjective(
+--    id, FText(""), alvo, world). O ObjectiveMarkerPresenter cria um ObjectiveMarkerData com a
+--    distância ("84m") e a seta fora da tela. Texto vazio de propósito: o texto do objetivo é do
+--    SetObjective/MissionHUD (texto nativo deixaria o MissionHUD em modo passivo).
+--  * remover: destruir o TargetPoint tira o elemento (CompleteFreerideObjective NÃO tira).
+--  * GPS: ANeroGPSManager:SetDestination(FVector) / RemoveDestination() (rota pelas placas).
+-- Troca de mundo: esquece sem tocar (os objetos do mundo antigo já se foram). Recarga: limpa.
+-- Chame do game thread (tick/loop do mod); nunca de dentro de NotifyOnNewObject.
+local DEST_BPFL = "/Game/Nero/Plotline/FreeRide/fr_010/BPFL_FreerideChallengeUtility.BPFL_FreerideChallengeUtility_C"
+local DEST_ID = "MafiaUI_Destination"
+local DEST_MOVE_CM = 300 -- só recria o alvo se o destino andar mais que isso
+
+-- CDO da biblioteca BP do Free Ride. A classe /Game é fixada no RootSet (regra do GC);
+-- falha tenta de novo no máximo a cada 20 s.
+local function destLib()
+    if usable(S.destCDO) then return S.destCDO end
+    S.destCDO = nil
+    if S.destLibFailAt and os.clock() - S.destLibFailAt < 20 then return nil end
+    local ok, cls = pcall(LoadAsset, DEST_BPFL)
+    local okC, cdo = false, nil
+    if ok and usable(cls) then okC, cdo = pcall(function() return cls:GetCDO() end) end
+    if not (okC and usable(cdo) and pinObject(cls)) then
+        S.destLibFailAt = os.clock()
+        log("destino: BPFL_FreerideChallengeUtility indisponível")
+        return nil
+    end
+    S.destCDO = cdo
+    return cdo
+end
+
+-- O ANeroGPSManager do mundo atual (um só), buscado na hora pela engine; nunca guardado.
+local function destGPS(w)
+    local cls = class("/Script/Nero.NeroGPSManager")
+    if not (w and cls) then return nil end
+    local out = {}
+    local ok = pcall(function() UEHelpers.GetGameplayStatics():GetAllActorsOfClass(w, cls, out) end)
+    if not ok then return nil end
+    for _, e in ipairs(out) do
+        local a = (type(e) == "userdata" and e.get) and e:get() or e
+        if usable(a) then return a end
+    end
+    return nil
+end
+
+-- Destrói o alvo e tira a rota. Só toca no ator se o mundo ainda for o mesmo em que nasceu.
+local function destRelease(d)
+    if type(d) ~= "table" then return end
+    local w = safeWorld()
+    if not (w and addrOf(w) == d.worldAddr) then return end
+    local tp = d.actor
+    if usable(tp) and addrOf(tp) == d.actorAddr then
+        pcall(function() tp:K2_DestroyActor() end)
+    end
+    local gps = destGPS(w)
+    if gps then pcall(function() gps:RemoveDestination() end) end
+end
+
+-- Nasce o alvo em loc e liga marcador + GPS. Devolve true se o marcador nativo foi pedido.
+local function destSpawn(d)
+    local w = safeWorld()
+    local cls, lib = class("/Script/Engine.TargetPoint"), destLib()
+    if not (w and cls and lib) then return false end
+    local loc = { X = d.loc.X, Y = d.loc.Y, Z = d.loc.Z }
+    local ok, tp = pcall(function() return w:SpawnActor(cls, loc, { Pitch = 0, Yaw = 0, Roll = 0 }) end)
+    if not (ok and usable(tp)) then log("destino: TargetPoint não criado"); return false end
+    d.actor, d.actorAddr, d.worldAddr = tp, addrOf(tp), addrOf(w)
+    local okM = pcall(function() lib:StartFreerideVIPObjective(DEST_ID, FText(""), tp, w) end)
+    if not okM then log("destino: StartFreerideVIPObjective falhou") end
+    local gps = destGPS(w)
+    if gps then pcall(function() gps:SetDestination(loc) end) end
+    return okM
+end
+
+--- Destino nativo para um local do mundo: marcador 3D com distância (o mesmo das missões do
+--- Free Ride) e a rota do GPS pelas placas. Idempotente: pode ser chamado a cada tick com o
+--- mesmo ponto. O último dono que chamou ganha (como SetObjective).
+--- @param ownerId string dono não vazio
+--- @param loc table {X,Y,Z} em cm
+--- @param label string|nil só diagnóstico (o marcador nativo não tem rótulo; o texto é do SetObjective)
+--- @return boolean true = destino ativo
+local function setDestination(ownerId, loc, label)
+    if type(ownerId) ~= "string" or ownerId == "" then return false end
+    if type(loc) ~= "table" or type(loc.X) ~= "number" or type(loc.Y) ~= "number" or type(loc.Z) ~= "number" then
+        return false
+    end
+    local w = safeWorld()
+    if not w then return false end
+    local d = S.dest
+    if type(d) == "table" and d.worldAddr ~= addrOf(w) then d = nil; S.dest = nil end -- mundo trocou: esquece
+    if type(d) == "table" and usable(d.actor) and addrOf(d.actor) == d.actorAddr then
+        local dx, dy, dz = loc.X - d.loc.X, loc.Y - d.loc.Y, loc.Z - d.loc.Z
+        if dx * dx + dy * dy + dz * dz <= DEST_MOVE_CM * DEST_MOVE_CM then
+            d.owner, d.label = ownerId, label
+            return true
+        end
+    end
+    if type(d) == "table" then destRelease(d) end
+    d = { owner = ownerId, label = label, loc = { X = loc.X, Y = loc.Y, Z = loc.Z } }
+    S.dest = d
+    local ok, shown = pcall(destSpawn, d)
+    if not (ok and shown) then
+        if not ok then log("destino: ERRO " .. tostring(shown)) end
+        destRelease(d)
+        S.dest = nil
+        return false
+    end
+    return true
+end
+
+--- Tira o destino se o dono for o atual. @return boolean
+local function clearDestination(ownerId)
+    local d = S.dest
+    if type(d) ~= "table" or d.owner ~= ownerId then return false end
+    S.dest = nil
+    pcall(destRelease, d)
+    return true
+end
+
+-- Recarga por dofile: o destino da carga anterior sai (mesmo mundo) ou é esquecido.
+if type(S.dest) == "table" then
+    pcall(destRelease, S.dest)
+    S.dest = nil
+end
+
+---------------------------------------------------------------------------
 -- API pública
 ---------------------------------------------------------------------------
 _G.MafiaUI = {
+    -- Destino nativo (marcador 3D + GPS). Ver setDestination. Chamar do game thread.
+    SetDestination = setDestination,
+    ClearDestination = clearDestination,
+    DestinationOwner = function() return type(S.dest) == "table" and S.dest.owner or nil end,
+
     -- Objetivo no HUD de missão nativo. true = aceito/limpo; false = argumento inválido ou
     -- (Clear) outro dono no HUD. Não escreve durante missão nativa (HUD em modo passivo).
     SetObjective = setObjective,
