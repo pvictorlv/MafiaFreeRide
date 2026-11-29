@@ -212,7 +212,10 @@ local CONFIG = {
         WATCH_MS = 200,
         VISIBLE = 11,            -- linhas visíveis; a última fica em degradê se houver mais
         ROW_STEP = 44,
-        MAX_TABS = 4, MAX_ROWS = 6, MAX_BARS = 4, MAX_ACTIONS = 6, SEGMENTS = 5,
+        -- MAX_TABS = widgets de aba; TAB_WINDOW = quantas aparecem de uma vez (janela que
+        -- acompanha a aba atual, com ‹ › quando há mais; spec.tabWindow troca).
+        MAX_TABS = 6, TAB_WINDOW = 5, MAX_ROWS = 6, MAX_BARS = 4, MAX_ACTIONS = 6, SEGMENTS = 5,
+        SWATCH = 20, MARK = 15,  -- amostra de cor do item; losango de "equipado" (aba ESTILOS nativa)
         X_LEFT = 93, X_RIGHT = 1826, LIST_RIGHT = 515, ITEM_X = 134,
         Y_TITLE = 97, TITLE_LINE_LEFT = 225, TITLE_LINE_RIGHT = 210,
         Y_TABS = 208, TAB_PAD = 26,
@@ -2176,7 +2179,8 @@ local function startConfirmWatch(c)
     c.loop = handle
 end
 
-local function Confirm(title, body, onYes, onNo)
+--- opts (opcional): { defaultNo = true } abre com NÃO em foco (compras: Enter sozinho não paga).
+local function Confirm(title, body, onYes, onNo, opts)
     if not CONFIG.Enabled then return false, "UI desativada" end
     if uiModalOpen() then log("confirmação recusada: outro painel aberto"); return false, "painel aberto" end
     if S.confirm then closeConfirm(false, "substituída") end
@@ -2197,8 +2201,9 @@ local function Confirm(title, body, onYes, onNo)
         end
     end
     S.confirm = c
-    applyButton(c.yes, true)
-    applyButton(c.no, false)
+    if type(opts) == "table" and opts.defaultNo then c.sel = 2 end
+    applyButton(c.yes, c.sel == 1)
+    applyButton(c.no, c.sel == 2)
     pcall(function() c.widget:SetVisibility(3) end)
     startConfirmWatch(c)
     log("confirmação aberta: " .. tostring(title))
@@ -2458,9 +2463,31 @@ local function csVAdd(vbox, child, padT, padB)
     return s
 end
 
-local function csBuild()
+-- Losango vazado de "equipado" (aba ESTILOS nativa): contorno + ponto central, girado 45°.
+local function csDiamondOutline(C, tree, size)
+    local outer = construct(C.border, tree, "Border")
+    outer:SetBrushColor(CONFIG.COLORS.yellow)
+    outer:SetPadding({ Left = 2, Top = 2, Right = 2, Bottom = 2 })
+    local inner = construct(C.border, tree, "Border")
+    inner:SetBrushColor(CONFIG.COLORS.pureBlack)
+    inner:SetPadding({ Left = 3, Top = 3, Right = 3, Bottom = 3 })
+    local dot = construct(C.border, tree, "Border")
+    dot:SetBrushColor(CONFIG.COLORS.yellow)
+    inner:SetContent(dot)
+    outer:SetContent(inner)
+    local sz = construct(C.size, tree, "SizeBox")
+    sz:SetWidthOverride(size)
+    sz:SetHeightOverride(size)
+    sz:SetContent(outer)
+    pcall(function() sz:SetRenderTransformAngle(45) end)
+    return { root = sz, outer = outer, dot = dot }
+end
+
+local function csBuild(spec)
     local C = umg()
     if not C then error("classes UMG ausentes") end
+    spec = type(spec) == "table" and spec or {}
+    local listRight = tonumber(spec.listRight) or CSC.LIST_RIGHT
     local w, tree, root, waddr = newRoot(C, CSC.Z)
     local u = { widget = w, worldAddr = waddr }
 
@@ -2500,30 +2527,77 @@ local function csBuild()
     local tabs = construct(C.hbox, tree, "HorizontalBox")
     u.keyA = csKeycap(C, tree, "A")
     csHAdd(tabs, u.keyA, 10, 10)
+    local prevTb, prevBox = textInBox(C, tree, "body", "greyMedium")
+    setText(prevTb, "‹")
+    csHAdd(tabs, prevBox, 0, 0)
+    u.tabPrev = prevBox
     u.tabs = {}
     for i = 1, CSC.MAX_TABS do
         local t = csUnderlined(C, tree, "body", "white")
         csHAdd(tabs, t.root, CSC.TAB_PAD, CSC.TAB_PAD)
         u.tabs[i] = t
     end
+    local nextTb, nextBox = textInBox(C, tree, "body", "greyMedium")
+    setText(nextTb, "›")
+    csHAdd(tabs, nextBox, 0, 0)
+    u.tabNext = nextBox
     u.keyD = csKeycap(C, tree, "D")
     csHAdd(tabs, u.keyD, 10, 0)
     csSlot(m, tabs, CSC.X_LEFT, CSC.Y_TABS, 0, 0.5)
 
-    -- Lista
+    -- Lista. Cada linha: [amostra de cor] + texto sublinhado; losango de equipado à esquerda;
+    -- à direita selo (texto) ou preço (losango + valor, como a lista de compra nativa).
+    u.listRight = listRight
     u.listTitle = csText(C, tree, m, "body", "white", CSC.X_LEFT, CSC.Y_LIST_HEAD, 0, 0.5)
-    u.listCount = csText(C, tree, m, "body", "white", CSC.LIST_RIGHT, CSC.Y_LIST_HEAD, 1, 0.5)
-    csRect(C, tree, m, "white25", CSC.X_LEFT, CSC.Y_LIST_LINE, CSC.LIST_RIGHT - CSC.X_LEFT, 1)
+    u.listCount = csText(C, tree, m, "body", "white", listRight, CSC.Y_LIST_HEAD, 1, 0.5)
+    csRect(C, tree, m, "white25", CSC.X_LEFT, CSC.Y_LIST_LINE, listRight - CSC.X_LEFT, 1)
     u.rows = {}
     for r = 1, CSC.VISIBLE do
         local y = CSC.Y_ITEMS_TOP + (r - 1) * CSC.ROW_STEP
+        local h = construct(C.hbox, tree, "HorizontalBox")
+        local swOuter = construct(C.border, tree, "Border")
+        swOuter:SetBrushColor(CONFIG.COLORS.white25)
+        swOuter:SetPadding({ Left = 1, Top = 1, Right = 1, Bottom = 1 })
+        local swInner = construct(C.border, tree, "Border")
+        swOuter:SetContent(swInner)
+        local swSize = construct(C.size, tree, "SizeBox")
+        swSize:SetWidthOverride(CSC.SWATCH)
+        swSize:SetHeightOverride(CSC.SWATCH)
+        swSize:SetContent(swOuter)
+        local ss = h:AddChildToHorizontalBox(swSize)
+        if valid(ss) then
+            pcall(function() ss:SetPadding({ Left = 0, Top = 6, Right = 14, Bottom = 0 }) end)
+            pcall(function() ss:SetVerticalAlignment(0) end)
+        end
         local row = csUnderlined(C, tree, "item", "white")
-        csSlot(m, row.root, CSC.ITEM_X, y, 0, 0)
-        row.badge = csText(C, tree, m, "option", "greyLight", CSC.LIST_RIGHT, y + 15, 1, 0.5)
+        h:AddChildToHorizontalBox(row.root)
+        csSlot(m, h, CSC.ITEM_X, y, 0, 0)
+        csVis(swSize, false)
+        row.hbox, row.swatch, row.swatchInner = h, swSize, swInner
+        row.mark = csDiamondOutline(C, tree, CSC.MARK)
+        csSlot(m, row.mark.root, CSC.X_LEFT + 12, y + 16, 0.5, 0.5)
+        csVis(row.mark.root, false, true)
+        row.badge = csText(C, tree, m, "option", "greyLight", listRight, y + 15, 1, 0.5)
+        local ph = construct(C.hbox, tree, "HorizontalBox")
+        local pd = construct(C.border, tree, "Border")
+        pd:SetBrushColor(CONFIG.COLORS.white)
+        local pdz = construct(C.size, tree, "SizeBox")
+        pdz:SetWidthOverride(10)
+        pdz:SetHeightOverride(10)
+        pdz:SetContent(pd)
+        pcall(function() pdz:SetRenderTransformAngle(45) end)
+        csHAdd(ph, pdz, 0, 12)
+        local pt, pbox = textInBox(C, tree, "body", "white")
+        csHAdd(ph, pbox)
+        csSlot(m, ph, listRight, y + 15, 1, 0.5)
+        csVis(ph, false)
+        row.price = { root = ph, diamond = pd, tb = pt, box = pbox }
         u.rows[r] = row
     end
-    u.track = csRect(C, tree, m, "white25", CSC.SCROLL_X, CSC.SCROLL_TOP, 2, CSC.SCROLL_H)
-    u.thumb, u.thumbSlot = csRect(C, tree, m, "greyLight", CSC.SCROLL_X - 3, CSC.SCROLL_TOP, 8, CSC.SCROLL_MIN)
+    local scrollX = listRight + (CSC.SCROLL_X - CSC.LIST_RIGHT)
+    u.scrollX = scrollX
+    u.track = csRect(C, tree, m, "white25", scrollX, CSC.SCROLL_TOP, 2, CSC.SCROLL_H)
+    u.thumb, u.thumbSlot = csRect(C, tree, m, "greyLight", scrollX - 3, CSC.SCROLL_TOP, 8, CSC.SCROLL_MIN)
 
     -- Coluna direita
     u.brand = csText(C, tree, m, "brand", "white", CSC.BRAND_X, CSC.Y_BRAND, 0.5, 0.5, true)
@@ -2579,7 +2653,7 @@ local function csBuild()
             sz:SetHeightOverride(CSC.SEG_H)
             sz:SetContent(outer)
             csHAdd(srow, sz, 0, k < CSC.SEGMENTS and CSC.SEG_GAP or 0)
-            segs[k] = { outer = outer, inner = inner }
+            segs[k] = { outer = outer, inner = inner, size = sz }
         end
         csVAdd(vb, srow, 0, 0)
         csVAdd(col, vb, 0, 22)
@@ -2589,7 +2663,7 @@ local function csBuild()
     csHLine(C, tree, m, CSC.X_LEFT, 1920 - CSC.X_RIGHT, CSC.Y_FOOTER_LINE, "white25")
 
     -- Rodapé (fora do canvas principal: continua na visão livre) e mensagem à esquerda.
-    u.message = csText(C, tree, root, "body", "greyLight", CSC.X_LEFT, CSC.Y_FOOTER, 0, 0.5)
+    u.message = csText(C, tree, root, "hint", "greyLight", CSC.X_LEFT, CSC.Y_FOOTER, 0, 0.5)
     local foot = construct(C.hbox, tree, "HorizontalBox")
     u.actions = {}
     for k = 1, CSC.MAX_ACTIONS do
@@ -2645,32 +2719,50 @@ local function csRender()
     end
 
     local tabs = spec.tabs or {}
+    -- Janela de abas: anda só quando a aba atual sai dela (não pula a cada troca).
+    local nt = #tabs
+    local win = math.max(1, math.min(math.floor(tonumber(spec.tabWindow) or CSC.TAB_WINDOW), CSC.MAX_TABS))
+    local tf = cs.tabFirst or 1
+    if cs.tab < tf then tf = cs.tab end
+    if cs.tab > tf + win - 1 then tf = cs.tab - win + 1 end
+    tf = math.max(1, math.min(tf, math.max(1, nt - win + 1)))
+    cs.tabFirst = tf
     for i = 1, CSC.MAX_TABS do
-        local t, w = tabs[i], u.tabs[i]
+        local ti = tf + i - 1
+        local t, w = (i <= win) and tabs[ti] or nil, u.tabs[i]
         if t then
             setText(w.tb, string.upper(tostring(t.label or "")))
-            csColor(w.box, i == cs.tab and "yellow" or "white")
-            csVis(w.line, i == cs.tab, true)
+            csColor(w.box, ti == cs.tab and "yellow" or "white")
+            csVis(w.line, ti == cs.tab, true)
             csVis(w.root, true)
         else
             csVis(w.root, false)
         end
     end
-    csVis(u.keyA, #tabs > 1)
-    csVis(u.keyD, #tabs > 1)
+    local windowed = nt > win
+    csVis(u.tabPrev, windowed and tf > 1, windowed)
+    csVis(u.tabNext, windowed and tf + win - 1 < nt, windowed)
+    csVis(u.keyA, nt > 1)
+    csVis(u.keyD, nt > 1)
 
     local tab = csTab(cs)
     local items = csItems(cs)
     local sel, first, n = csClampSel(cs)
     setText(u.listTitle.tb, string.upper(tostring(tab.listTitle or tab.label or "")))
-    setText(u.listCount.tb, tostring(tab.count or n))
+    if tab.countFormat == "position" then
+        setText(u.listCount.tb, n > 0 and (tostring(sel) .. "/" .. tostring(n)) or "0/0")
+    else
+        setText(u.listCount.tb, tostring(tab.count or n))
+    end
+    local titleMax = tonumber(spec.titleMax) or CSC.TITLE_MAX
+    local titleMaxSide = tonumber(spec.titleMaxBadge) or CSC.TITLE_MAX_BADGE
     for r = 1, CSC.VISIBLE do
         local row, idx = u.rows[r], first + r - 1
         local it = items[idx]
         if it then
             local focused = idx == sel
             local title = tostring(it.title or "")
-            local max = it.badge and CSC.TITLE_MAX_BADGE or CSC.TITLE_MAX
+            local max = (it.badge or it.price ~= nil) and titleMaxSide or titleMax
             if #title > max then
                 -- corta sem partir um caractere UTF-8 (bytes de continuação 0x80..0xBF)
                 local cut = max - 3
@@ -2686,24 +2778,46 @@ local function csRender()
             csVis(row.line, focused, true)
             setText(row.badge.tb, it.badge and string.upper(tostring(it.badge)) or "")
             csColor(row.badge.box, it.badgeColor or "greyLight")
+            local sw = type(it.swatch) == "table" and it.swatch or nil
+            if sw then
+                pcall(function() row.swatchInner:SetBrushColor({ R = sw.R or 0, G = sw.G or 0, B = sw.B or 0, A = sw.A or 1 }) end)
+            end
+            csVis(row.swatch, sw ~= nil)
+            local markKey = focused and "yellow" or "white"
+            if it.equipped then
+                pcall(function() row.mark.outer:SetBrushColor(CONFIG.COLORS[markKey]) end)
+                pcall(function() row.mark.dot:SetBrushColor(CONFIG.COLORS[markKey]) end)
+            end
+            local showPrice = it.price ~= nil and not it.badge
+            if showPrice then
+                local pk = it.priceColor or (focused and "yellow" or "white")
+                setText(row.price.tb, tostring(it.price))
+                csColor(row.price.box, pk)
+                pcall(function() row.price.diamond:SetBrushColor(CONFIG.COLORS[pk] or CONFIG.COLORS.white) end)
+            end
             local fade = (r == CSC.VISIBLE and idx < n) and CSC.FADE_OPACITY or 1
-            pcall(function() row.root:SetRenderOpacity(fade) end)
-            pcall(function() row.badge.box:SetRenderOpacity(fade) end)
-            csVis(row.root, true); csVis(row.badge.box, true)
+            for _, wdg in ipairs({ row.hbox, row.badge.box, row.price.root, row.mark.root }) do
+                pcall(function() wdg:SetRenderOpacity(fade) end)
+            end
+            csVis(row.hbox, true); csVis(row.badge.box, it.badge ~= nil)
+            csVis(row.price.root, showPrice); csVis(row.mark.root, it.equipped == true, true)
         elseif r == 1 and n == 0 then
             setText(row.tb, tostring(tab.emptyText or ""))
             csColor(row.box, "greyMedium")
             csVis(row.line, false, true)
-            pcall(function() row.root:SetRenderOpacity(1) end)
-            csVis(row.root, true); csVis(row.badge.box, false)
+            csVis(row.swatch, false)
+            pcall(function() row.hbox:SetRenderOpacity(1) end)
+            csVis(row.hbox, true); csVis(row.badge.box, false)
+            csVis(row.price.root, false); csVis(row.mark.root, false, true)
         else
-            csVis(row.root, false); csVis(row.badge.box, false)
+            csVis(row.hbox, false); csVis(row.badge.box, false)
+            csVis(row.price.root, false); csVis(row.mark.root, false, true)
         end
     end
     if n > CSC.VISIBLE then
         local h = math.max(CSC.SCROLL_MIN, math.floor(CSC.SCROLL_H * CSC.VISIBLE / n))
         local y = CSC.SCROLL_TOP + math.floor((CSC.SCROLL_H - h) * (first - 1) / (n - CSC.VISIBLE))
-        pcall(function() u.thumbSlot:SetPosition({ X = CSC.SCROLL_X - 3, Y = y }) end)
+        pcall(function() u.thumbSlot:SetPosition({ X = u.scrollX - 3, Y = y }) end)
         pcall(function() u.thumbSlot:SetSize({ X = 8, Y = h }) end)
         csVis(u.thumb, true); csVis(u.track, true)
     else
@@ -2729,15 +2843,37 @@ local function csRender()
         local w, b = u.bars[i], bars[i]
         if b then
             setText(w.label, string.upper(tostring(b.label or "")))
+            -- steps: quantos segmentos (níveis reais do item; padrão SEGMENTS), mesma largura total.
+            -- after: valor depois da compra; ganho em amarelo, perda em vermelho, marcador no "depois".
+            local nseg = math.max(1, math.min(CSC.SEGMENTS, math.floor(tonumber(b.steps) or CSC.SEGMENTS)))
+            local total = CSC.SEGMENTS * CSC.SEG_W + (CSC.SEGMENTS - 1) * CSC.SEG_GAP
+            local segW = math.floor((total - (nseg - 1) * CSC.SEG_GAP) / nseg)
             local v = math.max(0, math.min(1, tonumber(b.value) or 0))
-            local filled = math.floor(v * CSC.SEGMENTS + 0.5)
+            local filled = math.floor(v * nseg + 0.5)
+            local after = filled
+            if b.after ~= nil then after = math.floor(math.max(0, math.min(1, tonumber(b.after) or 0)) * nseg + 0.5) end
             for k, seg in ipairs(w.segs) do
-                local on = k <= filled
-                pcall(function() seg.outer:SetBrushColor(CONFIG.COLORS[on and "white" or "grey"]) end)
-                pcall(function() seg.inner:SetBrushColor(on and CONFIG.COLORS.white or csAlpha(CSC.COLUMN, CSC.SEG_EMPTY_A)) end)
+                if k > nseg then
+                    csVis(seg.size, false)
+                else
+                    csVis(seg.size, true)
+                    pcall(function() seg.size:SetWidthOverride(segW) end)
+                    local outerC, innerC
+                    if k <= math.min(filled, after) then
+                        outerC, innerC = CONFIG.COLORS.white, CONFIG.COLORS.white
+                    elseif k <= filled then
+                        outerC, innerC = CONFIG.COLORS.red, csAlpha("red", 0.35)
+                    elseif k <= after then
+                        outerC, innerC = CONFIG.COLORS.yellow, CONFIG.COLORS.yellow
+                    else
+                        outerC, innerC = CONFIG.COLORS.grey, csAlpha(CSC.COLUMN, CSC.SEG_EMPTY_A)
+                    end
+                    pcall(function() seg.outer:SetBrushColor(outerC) end)
+                    pcall(function() seg.inner:SetBrushColor(innerC) end)
+                end
             end
-            local mk = b.marker ~= nil and math.max(0, math.min(1, tonumber(b.marker) or 0)) or (filled / CSC.SEGMENTS)
-            local mx = math.floor(mk * CSC.SEGMENTS * (CSC.SEG_W + CSC.SEG_GAP) - CSC.SEG_GAP / 2 - CSC.MARKER / 2)
+            local mk = b.marker ~= nil and math.max(0, math.min(1, tonumber(b.marker) or 0)) or (after / nseg)
+            local mx = math.floor(mk * nseg * (segW + CSC.SEG_GAP) - CSC.SEG_GAP / 2 - CSC.MARKER / 2)
             pcall(function() w.spacer:SetWidthOverride(math.max(0, mx)) end)
             csVis(w.marker, mk > 0, true)
             csVis(w.root, true)
@@ -2769,7 +2905,10 @@ local function csRender()
             csVis(w.root, false)
         end
     end
-    setText(u.message.tb, tostring(spec.message or ""))
+    -- Visão livre (V) esconde toda a UI menos as teclas, inclusive o aviso do rodapé
+    -- ("Compra cancelada", "Vale por esta sessão..."); a mensagem volta ao sair da visão livre.
+    setText(u.message.tb, cs.full and "" or tostring(spec.message or ""))
+    csColor(u.message.box, spec.messageColor or "greyLight")
 end
 
 local function csCall(cs, name, ...)
@@ -2970,12 +3109,16 @@ end
 
 --- Abre o seletor de carros em tela cheia.
 --- spec = { title, balance?, background = "veil"|"solid", pause?, hidePlayer?,
----   tabs = { { id, label, listTitle?, count?, emptyText?, items = { { id, title, subtitle?, badge?,
----     badgeColor?, enabled?, primaryLabel?, detail = { brand?, rows = {{label,value}},
----     bars = {{label, value 0..1, marker?}} } } } } },
----   tab?, selected?, actions = { { id = "primary"|"camera"|"view"|"exit"|<outro>, key, label } },
----   fullViewActions?, message?, onFocus(item, idx, tabId), onAction(id, item, idx, tabId),
+---   tabs = { { id, label, listTitle?, count?, countFormat? ("position" = "sel/n"), selected?,
+---     emptyText?, items = { { id, title, subtitle?, badge?, badgeColor?, enabled?, primaryLabel?,
+---     swatch? {R,G,B,A}, equipped? (losango), price? (texto à direita com losango; o badge vence),
+---     priceColor?, detail = { brand?, rows = {{label,value}},
+---     bars = {{label, value 0..1, marker?, after? 0..1 (antes/depois), steps? (segmentos)}} } } } } },
+---   tab?, selected?, tabWindow?, listRight? (px de referência), titleMax?, titleMaxBadge?,
+---   actions = { { id = "primary"|"camera"|"view"|"exit"|<outro>, key, label } },
+---   fullViewActions?, message?, messageColor?, onFocus(item, idx, tabId), onAction(id, item, idx, tabId),
 ---   onTab(tabId, idx), onClose(reason) }
+--- Tudo opcional além de title/tabs: o formato de 28/11 (garagem) continua valendo igual.
 ---@return boolean, string|nil
 local function csOpen(spec)
     if not CONFIG.Enabled then return false, "UI desativada" end
@@ -2983,7 +3126,7 @@ local function csOpen(spec)
     if menuOpen() then return false, "menu aberto" end
     if S.confirm then closeConfirm(false, "seletor abriu") end
     if S.cs then csClose("substituído") end
-    local ok, u = pcall(csBuild)
+    local ok, u = pcall(csBuild, spec)
     if not ok or type(u) ~= "table" then
         log("seletor indisponível: " .. tostring(u))
         return false, "widget indisponível"
@@ -2991,7 +3134,10 @@ local function csOpen(spec)
     local cs = { spec = spec, ui = u, worldAddr = u.worldAddr, tab = 1, sel = {}, first = {},
                  full = false, camIdx = 1 }
     cs.tab = math.max(1, math.min(tonumber(spec.tab) or 1, #spec.tabs))
-    cs.sel[cs.tab] = tonumber(spec.selected) or 1
+    for i, t in ipairs(spec.tabs) do
+        if type(t) == "table" and tonumber(t.selected) then cs.sel[i] = tonumber(t.selected) end
+    end
+    if spec.selected ~= nil or not cs.sel[cs.tab] then cs.sel[cs.tab] = tonumber(spec.selected) or 1 end
     S.cs = cs
     csBlockInput(cs, true)
     if spec.pause then csSetPause(cs, true) end
@@ -3290,7 +3436,7 @@ _G.MafiaUI = {
 
     Prompt = function(text, key, owner) return try("Prompt", Prompt, text, key, owner) end,
     Toast = function(text, seconds, kind) return try("Toast", Toast, text, seconds, kind) end,
-    Confirm = function(title, body, onYes, onNo) return try("Confirm", Confirm, title, body, onYes, onNo) end,
+    Confirm = function(title, body, onYes, onNo, opts) return try("Confirm", Confirm, title, body, onYes, onNo, opts) end,
 
     -- UI nativa (experimental). false = use o UMG atual; nenhuma delas lança.
     NativeAlert = function(level, status, text)

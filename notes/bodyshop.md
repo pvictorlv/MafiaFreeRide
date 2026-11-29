@@ -630,3 +630,36 @@ cabeçalho gerado de todos os bundles; reverter os que só mudaram no cabeçalho
 - **Conclusão:** não há como pôr um carro personalizado como item próprio na lista nativa sem
   injetar linhas de DataTable (alto risco). O viável é o caminho A: ao retirar o modelo na garagem
   do Enzo, aplicar o visual salvo no carro gerado (gancho no spawn; ainda não sondado).
+
+
+## 2026-11-28 (noite): tela nativa (MafiaUI.CarSelector) com o carro real
+
+- F12 → Oficina → **"Tela nativa / Native screen"** (`[bodyshop] native_screen`, padrão ligado). Sem
+  o MafiaUI ou com a opção desligada, o painel antigo. Título `OFICINA / BODY SHOP`.
+- Mesmo quadro da garagem: abas entre A/D (janela de 5 com ‹ ›, anda só quando a atual sai dela),
+  lista "PINTURA 3/27" (posição/total), amostra de cor em pintura/interior/cor da placa, preço à
+  direita com losango (vermelho se faltar saldo), losango vazado no item **pago** (estado sem a
+  prévia; aro/pneu: só o primeiro de mesmo mesh). Coluna direita: marca, MODELO, ATUAL, NOVO, PREÇO,
+  SALDO DEPOIS; MOTOR mostra POTÊNCIA (`ENGINE_MULTS`) e DESEMPENHO mostra EFEITO (multiplicador do
+  primeiro campo da categoria) com barra antes/depois em 3 segmentos (ganho amarelo, perda vermelha).
+  Nada estimado: só valores do CONFIG. Rodapé `F APLICAR/COMPRAR`, `C CÂMERA`, `V VISÃO`, `Esc SAIR`;
+  a dica da aba (`TAB_HINTS`) ou o status aparecem à esquerda do rodapé.
+- Foco = prévia ao vivo; abrir e trocar de aba não preveem (o foco inicial é o item pago). Fechar
+  reverte. Confirmação de compra (`MafiaUI.Confirm(..., {defaultNo = true})`) abre com **NÃO** em
+  foco; "Apagar da garagem" também vira diálogo na tela nativa.
+- Câmera: a mesma órbita; C troca o enquadramento (`NATIVE_CAMERA`/`CAMERA_PRESETS`) e dá +90°.
+  Sem colisão: em vielas e cactos a câmera entra na vegetação (visto ao vivo; C ajuda).
+- Painel antigo: largura fixa `PANEL_WIDTH` 700 com recorte, sempre `MAX_VISIBLE_ROWS` linhas,
+  dica/status em caixa de 2 linhas; render antes de mostrar (a primeira abertura saía vazia).
+- G: falhas agora aparecem (toast): sem carro a até 6 m (com a distância do mais perto), oficina
+  móvel desligada, missão, carro recusado. G da garagem (`OwnsKey`) fica no log.
+- Crash 22:42 (`notes/crash-2026-11-28-2242.md`): a órbita guardava o PlayerController. Agora relê o
+  PC, confere o mundo antes de tocar na câmera, e o vigia fecha sem tocar em nada se o mundo ou o PC
+  mudarem (`close(reason, worldGone)`).
+- Verificado ao vivo (canal y, 28/11 22:41–22:56, Bolt Model 1 e Dufort Camionette): primeira
+  abertura completa, todas as abas, prévia de pintura, confirmação do Estágio I cancelada (saldo
+  5388 antes e depois), C duas vezes, V, Esc sem pause (guarda fechou o pause em 150 ms), HUD/view
+  target/jogador restaurados, painel antigo com a opção desligada, toast do G, garagem sem regressão.
+  Capturas `production/qa/evidence/bodyshop-native-*.png`. Não verificado: ROOF/KIT/ACESSÓRIOS na
+  tela nativa (os carros testados não têm), painel antigo com 700 px (medido com 560).
+- Testes: `bodyshop_logic.lua` 191 ok / 0 (11 novos dos textos da coluna direita).

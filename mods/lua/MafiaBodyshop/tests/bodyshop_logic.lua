@@ -109,5 +109,52 @@ ok(X.partLabel("Dufort30MirrorL") ~= X.partLabel("Dufort30MirrorR"), "retrovisor
 ok(X.partLabel("part_Lantern_R") ~= X.partLabel("part_Lantern_L"), "lanternas com rótulos distintos")
 ok(X.partLabel("part_xyz") == "xyz", "sem padrão: nome cru sem prefixo")
 
+---------------------------------------------------------------------------
+-- Tela nativa: textos da coluna da direita (valores reais do CONFIG, sem número inventado)
+---------------------------------------------------------------------------
+ok(X.short("abc", 10) == "abc", "short: curto fica igual")
+ok(#X.short(string.rep("x", 40), 24) == 24, "short: corta no limite com reticências")
+ok(X.short(string.rep("x", 40), 24):sub(-3) == "...", "short: termina em ...")
+local acc = X.short("Pintura éééééééééééééééééééé", 12)
+ok(acc:sub(-3) == "..." and #acc <= 12, "short: não parte caractere UTF-8")
+ok(not X.short("Pintura éééééééééééééééééééé", 12):sub(1, -4):find("[\192-\255]$"), "short: sem byte inicial solto")
+ok(X.int(4.6) == "5" and X.int(nil) == "0", "int: arredonda")
+ok(X.enginePct(0) == X.perfPct("brakes", 0), "estágio 0 e nível 0: mesmo texto de série")
+local m1 = C.ENGINE_MULTS[2]
+ok(X.enginePct(1) == string.format("%+d%%", math.floor((m1 - 1) * 100 + 0.5)), "motor: % do ENGINE_MULTS")
+local brakes = cat("brakes")
+ok(X.perfPct("brakes", 2) == string.format("%+d%%", math.floor((brakes.fields.DriveBrake[2] - 1) * 100 + 0.5)),
+    "desempenho: % do primeiro campo da categoria")
+ok(X.perfPct("gearbox", 1):sub(1, 1) == "-", "câmbio: tempo de troca menor = negativo")
+ok(X.perfPct("nao_existe", 1) == "?", "categoria desconhecida: ?")
+
+-- Câmera: enquadramento pelo tamanho do carro e colisão (trace falso, sem UObject).
+do
+    local pre = { radius = 5.5, height = 0.9, fov = 55 }
+    local small = X.camFrameDist(pre, { half = 200 })
+    local truck = X.camFrameDist(pre, { half = 300 })
+    ok(small >= 550 and truck > small, "câmera: carro maior fica mais longe; raio do preset é o mínimo")
+    ok(X.camFrameDist(pre, nil) == 550, "câmera: sem bounds usa o raio do preset")
+    -- Parede no lado +X (x > 300): qualquer ângulo voltado para +X é tapado.
+    local fake = {}
+    function fake:SphereTraceSingle(_, from, to, _, _, _, _, _, hit)
+        if to.X > 300 and from.X < 300 then
+            local t = (300 - from.X) / (to.X - from.X)
+            local dx, dy, dz = (to.X - from.X) * t, (to.Y - from.Y) * t, (to.Z - from.Z) * t
+            hit.Distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+            return true
+        end
+        return false
+    end
+    local geo = { center = { X = 0, Y = 0, Z = 0 }, ext = { half = 220 }, lib = fake, testCtx = {} }
+    local sol = X.camSolve(geo, 0, true)
+    ok(sol and sol.frac >= C.CAMERA_MIN_FRAC and sol.loc.X < 300, "câmera: parede em +X, procura outro ângulo livre")
+    local blocked = X.camSolve(geo, 0, false)
+    ok(blocked and blocked.frac < 1 and blocked.loc.X < 300 - C.CAMERA_MARGIN_CM * 0.9,
+        "câmera: sem busca encosta antes da parede com margem")
+    local open = X.camSolve(geo, 180, false)
+    ok(open and open.frac == 1, "câmera: lado livre não encosta")
+end
+
 print(string.format("[MafiaBodyshop][test] bodyshop_logic: %d ok, %d falhas", pass, fail))
 return fail == 0

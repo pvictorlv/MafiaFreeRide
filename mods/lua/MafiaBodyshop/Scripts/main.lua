@@ -305,7 +305,7 @@ local CONFIG = {
     LABEL_WIDTH = 330,
     PRICE_WIDTH = 100,
     SWATCH = 20,
-    TITLE = T("CARROÇARIA", "BODY SHOP"),
+    TITLE = T("OFICINA", "BODY SHOP"),
     FOOTER = T("Cima/baixo escolher   ·   esq./dir. aba   ·   Enter aplicar   ·   Esc fechar",
         "Up/down select   ·   left/right tab   ·   Enter apply   ·   Esc close"),
     TAB_HINTS = {
@@ -325,7 +325,52 @@ local CONFIG = {
         perf = T("Muda a direção, não o visual. Vale na sessão; salve o carro para guardar.",
             "Changes the handling, not the looks. Lasts this session; save the car to keep it."),
     },
-    MAX_VISIBLE_TABS = 6,          -- abas mostradas de uma vez na barra (janela em volta da atual)
+    MAX_VISIBLE_TABS = 5,          -- abas mostradas de uma vez na barra (janela em volta da atual)
+    PANEL_WIDTH = 700,             -- painel antigo: largura fixa (não muda de aba para aba)
+    TEXT_BOX_H = 46,               -- painel antigo: altura fixa (2 linhas) da dica e do status
+
+    -- Tela nativa (MafiaUI.CarSelector, estilo da garagem do jogo). F12 "Tela nativa"; sem o
+    -- componente ou com a opção desligada, o painel antigo acima.
+    NATIVE_SCREEN = true,
+    NATIVE_LIST_RIGHT = 660,       -- borda direita da lista (px de referência 1920)
+    NATIVE_TITLE_MAX = 40, NATIVE_TITLE_MAX_PRICE = 30,
+    NATIVE_VALUE_MAX = 24,         -- caracteres de um valor na coluna da direita
+    -- C alterna estes enquadramentos da órbita (raio/altura em m acima do centro, fov). O
+    -- primeiro do painel antigo é o enquadramento de sempre (CAMERA_RADIUS_M/HEIGHT_M/FOV).
+    CAMERA_PRESETS = {
+        { radius = 4.6, height = 1.6, fov = 58 },
+        { radius = 3.2, height = 0.8, fov = 62 },
+        { radius = 6.5, height = 3.4, fov = 50 },
+    },
+    -- Na tela nativa o carro fica no centro entre as colunas: mais longe (garagem: ~10 m).
+    NATIVE_CAMERA = {
+        { radius = 8.0, height = 2.0, fov = 50 },
+        { radius = 5.5, height = 0.9, fov = 55 },
+        { radius = 9.5, height = 4.0, fov = 45 },
+    },
+    -- Enquadramento pelo tamanho real do carro (GetActorBounds): o raio do preset é o mínimo e a
+    -- câmera recua até o carro inteiro caber em FRAME_FRAC da largura da tela (tela nativa: a
+    -- coluna do meio, entre a lista e as informações). FIT < 1 aceita que, de lado/3/4, a
+    -- largura projetada é menor que a diagonal do carro.
+    CAMERA_FRAME_FRAC_NATIVE = 0.40,
+    CAMERA_FRAME_FRAC = 0.60,
+    CAMERA_FIT = 0.85,
+    CAMERA_BOUNDS_PAD_CM = 80, CAMERA_HALF_MIN_CM = 190, CAMERA_HALF_MAX_CM = 320,
+    CAMERA_BOUNDS_MAX_OFF_CM = 150,
+    -- Tela nativa: centro da coluna do meio em px de referência 1920x1080 (lista termina em
+    -- NATIVE_LIST_RIGHT, informações começam em 1422; abas em cima, rodapé embaixo).
+    NATIVE_CENTER_PX = { X = 1041, Y = 600 },
+    -- Colisão: trace do centro do carro até a câmera (KismetSystemLibrary, canais 0 = Visibility,
+    -- caminho do MafiaWorld/MafiaAmbient, e 1 = Camera). Com obstáculo a câmera encosta no ponto
+    -- de impacto menos a margem; se isso ficar abaixo de MIN_FRAC da distância de enquadramento,
+    -- procura outro ângulo (passos de SEARCH_DEG) e, se preciso, sobe LIFT_CM.
+    CAMERA_COLLISION = true,
+    CAMERA_TRACE_CHANNELS = { 0, 1 },
+    CAMERA_PROBE_CM = 25,
+    CAMERA_MARGIN_CM = 45,
+    CAMERA_MIN_FRAC = 0.8,
+    CAMERA_SEARCH_DEG = 20,
+    CAMERA_LIFT_CM = 250,
 
     SPAWN_DISTANCE_M = 8.0,        -- distância à frente do jogador para trazer um carro salvo
 
@@ -1792,18 +1837,20 @@ local function findNearbyVehicle(pawn)
     local ppos = nil
     pcall(function() ppos = pawn:K2_GetActorLocation() end)
     if not ppos then return nil end
-    local best, bestD = nil, CONFIG.RANGE_M
+    local best, bestD, anyD = nil, CONFIG.RANGE_M, nil
     for _, v in ipairs(getAllVehicles()) do
         if valid(v) then
             local loc = nil
             pcall(function() loc = v:K2_GetActorLocation() end)
             if loc and math.abs(loc.Z - ppos.Z) <= CONFIG.MAX_DZ_M * 100 then
                 local d = distance2D(ppos, loc)
+                if not anyD or d < anyD then anyD = d end
                 if d <= bestD then best, bestD = v, d end
             end
         end
     end
-    return best, bestD
+    -- anyD: o carro mais próximo de qualquer distância (só para o aviso de "longe demais").
+    return best, bestD, anyD
 end
 
 ---------------------------------------------------------------------------
@@ -2036,6 +2083,19 @@ local function lookRotation(from, to)
     return { Pitch = math.deg(atan2(dz, flat)), Yaw = math.deg(atan2(dy, dx)), Roll = 0 }
 end
 
+-- Enquadramento atual da órbita (C alterna; a tela nativa usa a lista mais afastada).
+function PX.camPresets()
+    local list = S.native and CONFIG.NATIVE_CAMERA or CONFIG.CAMERA_PRESETS
+    if type(list) ~= "table" or #list == 0 then
+        list = { { radius = CONFIG.CAMERA_RADIUS_M, height = CONFIG.CAMERA_HEIGHT_M, fov = CONFIG.CAMERA_FOV } }
+    end
+    return list
+end
+function PX.camPreset()
+    local list = PX.camPresets()
+    return list[S.camIdx or 1] or list[1]
+end
+
 local function cameraStop(reason)
     if rawget(_G, "MAFIABODYSHOP_camLoop") then
         pcall(CancelDelayedAction, _G.MAFIABODYSHOP_camLoop)
@@ -2097,18 +2157,163 @@ local function cameraStop(reason)
     log("câmera: voltou ao jogador (" .. tostring(reason or "fechou") .. ")")
 end
 
+-- Centro e meio-tamanho do carro por GetActorBounds. Ao vivo (28/11) o AABB vem inflado (~1 m a
+-- mais que a carroceria em X/Y/Z, caixa alinhada ao mundo) e às vezes absurdo (um Dufort 30 deu
+-- 870x969 cm, centro a 9 m da origem). Por isso: centro do bounds só perto da origem (senão a
+-- origem + CAMERA_LOOK_Z_CM); meio-comprimento = maior extent - BOUNDS_PAD, preso em
+-- BOUNDS_HALF_MIN..MAX. nil = bounds indisponível; quem chama cai na origem.
+function PX.carGeometry(v)
+    local l = nil
+    pcall(function() l = v:K2_GetActorLocation() end)
+    if not l then return nil end
+    local center = { X = l.X, Y = l.Y, Z = l.Z + CONFIG.CAMERA_LOOK_Z_CM }
+    local o, e = {}, {}
+    local ok = pcall(function() v:GetActorBounds(true, o, e, false) end)
+    if not (ok and type(o.X) == "number" and type(e.X) == "number" and type(e.Y) == "number") then
+        return center, nil
+    end
+    local off = math.sqrt((o.X - l.X) ^ 2 + (o.Y - l.Y) ^ 2)
+    if off <= (tonumber(CONFIG.CAMERA_BOUNDS_MAX_OFF_CM) or 150) then
+        center.X, center.Y = o.X, o.Y
+        center.Z = math.max(l.Z + 30, math.min(o.Z or center.Z, l.Z + 130))
+    end
+    local half = math.max(e.X, e.Y) - (tonumber(CONFIG.CAMERA_BOUNDS_PAD_CM) or 80)
+    half = math.max(tonumber(CONFIG.CAMERA_HALF_MIN_CM) or 190, math.min(half, tonumber(CONFIG.CAMERA_HALF_MAX_CM) or 320))
+    return center, { half = half, raw = { X = e.X, Y = e.Y, Z = e.Z }, off = off }
+end
+
+local function dist3(a, b)
+    local dx, dy, dz = b.X - a.X, b.Y - a.Y, b.Z - a.Z
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+local function lerp3(a, b, t)
+    return { X = a.X + (b.X - a.X) * t, Y = a.Y + (b.Y - a.Y) * t, Z = a.Z + (b.Z - a.Z) * t }
+end
+
+-- Distância horizontal que mostra o carro inteiro: o raio do preset é o mínimo; recua até a
+-- diagonal do carro (x FIT) caber na fração da largura da tela (coluna do meio na tela nativa).
+-- FOV da CameraComponent é horizontal.
+function PX.camFrameDist(pre, ext)
+    local base = (tonumber(pre.radius) or CONFIG.CAMERA_RADIUS_M) * 100
+    if type(ext) ~= "table" then return base end
+    local fov = tonumber(pre.fov) or CONFIG.CAMERA_FOV
+    local frac = tonumber(S.native and CONFIG.CAMERA_FRAME_FRAC_NATIVE or CONFIG.CAMERA_FRAME_FRAC) or 0.5
+    local half = math.atan(frac * math.tan(math.rad(fov / 2)))
+    local r = tonumber(ext.half) or math.sqrt(ext.X * ext.X + ext.Y * ext.Y)
+    local need = r * (tonumber(CONFIG.CAMERA_FIT) or 1) / math.tan(half)
+    return math.max(base, need)
+end
+
+-- Desvio da mira (graus) para o carro ficar no centro da coluna do meio, não no da tela.
+function PX.camAimOffset(fov)
+    local c = CONFIG.NATIVE_CENTER_PX
+    if not (S.native and type(c) == "table") then return 0, 0 end
+    local t = math.tan(math.rad((tonumber(fov) or CONFIG.CAMERA_FOV) / 2))
+    local nx = ((tonumber(c.X) or 960) - 960) / 960
+    local ny = ((tonumber(c.Y) or 540) - 540) / 540
+    return math.deg(math.atan(nx * t)), math.deg(math.atan(ny * t * 9 / 16))
+end
+
+function PX.camAim(loc, center)
+    local rot = lookRotation(loc, center)
+    local dYaw, dPitch = PX.camAimOffset(PX.camPreset().fov)
+    rot.Yaw = rot.Yaw - dYaw       -- câmera gira para a esquerda: o carro vai para a direita
+    rot.Pitch = rot.Pitch + dPitch -- câmera olha mais para cima: o carro desce na tela
+    return rot
+end
+
+-- Distância livre (cm, já sem a margem) de `from` até `to` e o comprimento total. Sphere trace
+-- por canal; o mais curto vence. Ignora o carro e o jogador (relido aqui, nunca guardado). O
+-- carro em geo.car só é usado depois de o chamador conferir o mundo (crash 28/11 22:42).
+function PX.camClearDist(geo, from, to)
+    local len = dist3(from, to)
+    local lib = geo.lib
+    if not (CONFIG.CAMERA_COLLISION and lib) then return len, len end
+    local ctx = getPlayer() or geo.testCtx -- testCtx: só os testes puros (sem jogador)
+    if not ctx then return len, len end
+    local ignore = { ctx }
+    if geo.car and valid(geo.car) and addrOf(geo.car) == geo.carAddr then ignore[2] = geo.car end
+    local zero = { R = 0, G = 0, B = 0, A = 0 }
+    local best = len
+    for _, ch in ipairs(CONFIG.CAMERA_TRACE_CHANNELS or { 0 }) do
+        local hit = {}
+        local ok, blocked = pcall(function()
+            return lib:SphereTraceSingle(ctx, from, to, CONFIG.CAMERA_PROBE_CM, ch, false, ignore, 0, hit,
+                true, zero, zero, 0)
+        end)
+        if ok and blocked == true then
+            local d = tonumber(hit.Distance)
+            local l = hit.Location
+            if (not d or d <= 0) and type(l) == "table" and type(l.X) == "number" then d = dist3(from, l) end
+            if not d and tonumber(hit.Time) then d = hit.Time * len end
+            if d and d < best then best = d end
+            geo.hits = (geo.hits or 0) + 1
+        elseif not ok and not geo.traceWarned then
+            geo.traceWarned = true
+            log("câmera: trace indisponível (" .. tostring(blocked) .. "); sem colisão")
+        end
+    end
+    geo.traces = (geo.traces or 0) + 1
+    if best < len then best = math.max(0, best - (tonumber(CONFIG.CAMERA_MARGIN_CM) or 45)) end
+    return best, len
+end
+
+-- Posição da câmera para o ângulo `a` com o enquadramento atual. search = procura outro ângulo
+-- (dir 1 = só para frente, como a órbita; nil = alterna +/-) e sobe LIFT_CM se o lado estiver
+-- tapado. Devolve { angle, lift, frac, want, loc }; frac = parte livre da linha centro->câmera.
+function PX.camSolve(geo, a, search, dir, lift0)
+    local pre = PX.camPreset()
+    local dist = PX.camFrameDist(pre, geo.ext)
+    local h = (tonumber(pre.height) or CONFIG.CAMERA_HEIGHT_M) * 100
+    local minFrac = tonumber(CONFIG.CAMERA_MIN_FRAC) or 0.8
+    local step = math.max(5, tonumber(CONFIG.CAMERA_SEARCH_DEG) or 20)
+    local lift = tonumber(CONFIG.CAMERA_LIFT_CM) or 0
+    local lifts = ((search or (lift0 or 0) > 0) and lift > 0) and { 0, lift } or { 0 }
+    local n = search and (math.floor(360 / step) - 1) or 0
+    local best = nil
+    for i = 0, n do
+        local off
+        if dir then
+            off = i * step * dir
+        else
+            off = (i % 2 == 1) and math.ceil(i / 2) * step or -math.ceil(i / 2) * step
+        end
+        local ang = (a + off) % 360
+        for _, up in ipairs(lifts) do
+            local rad = math.rad(ang)
+            local want = { X = geo.center.X + math.cos(rad) * dist, Y = geo.center.Y + math.sin(rad) * dist,
+                           Z = geo.center.Z + h + up }
+            local free, len = PX.camClearDist(geo, geo.center, want)
+            local frac = len > 0 and math.min(1, free / len) or 1
+            local cand = { angle = ang, lift = up, frac = frac, want = want, loc = lerp3(geo.center, want, frac) }
+            if frac >= minFrac then return cand end
+            if not best or frac > best.frac then best = cand end
+        end
+    end
+    return best
+end
+
+-- Geometria da câmera: centro/tamanho do carro e a biblioteca de traces (CDO, vive o processo;
+-- StaticFindObject só aqui, ao abrir, com cache em CLASSES; nunca no laço).
+function PX.camGeometry(v)
+    local o, e = PX.carGeometry(v)
+    if not o then return nil end
+    local lib = class("/Script/Engine.Default__KismetSystemLibrary")
+    return { center = o, ext = e, lib = lib, car = v, carAddr = addrOf(v) }
+end
+
 local function cameraStart(v, shop)
     if not CONFIG.CAMERA then return end
     local world, pc = getWorld(), getPC()
     if not (world and pc) then return end
-    local car = nil
-    pcall(function() car = v:K2_GetActorLocation() end)
-    if not car then return end
+    local geo = PX.camGeometry(v)
+    if not geo then return end
     local cls = cameraClass()
     if not valid(cls) then return end
     cameraStop("reabriu")
 
-    local center = { X = car.X, Y = car.Y, Z = car.Z + CONFIG.CAMERA_LOOK_Z_CM }
+    local center = geo.center
     local angle = tonumber(shop and shop.camAngle)
     if not angle then
         angle = 35
@@ -2120,22 +2325,12 @@ local function cameraStart(v, shop)
         end
     end
 
-    local function orbitPoint(a)
-        local rad = math.rad(a)
-        local r = CONFIG.CAMERA_RADIUS_M * 100
-        return { X = center.X + math.cos(rad) * r, Y = center.Y + math.sin(rad) * r,
-                 Z = center.Z + CONFIG.CAMERA_HEIGHT_M * 100 }
-    end
-    local function place(cam, a)
-        local loc = orbitPoint(a)
-        pcall(function() cam:K2_SetActorLocation(loc, false, {}, true) end)
-        pcall(function() cam:K2_SetActorRotation(lookRotation(loc, center), true) end)
-    end
-
-    local loc0 = orbitPoint(angle)
-    local ok, cam = pcall(function() return world:SpawnActor(cls, loc0, lookRotation(loc0, center)) end)
+    -- Abrir: procura a primeira vista livre perto do ângulo pedido (alterna os dois lados).
+    local sol = PX.camSolve(geo, angle, true)
+    if not sol then return end
+    local ok, cam = pcall(function() return world:SpawnActor(cls, sol.loc, PX.camAim(sol.loc, center)) end)
     if not (ok and valid(cam)) then log("câmera: spawn falhou; seguindo sem câmera"); return end
-    pcall(function() cam.CameraComponent:SetFieldOfView(CONFIG.CAMERA_FOV) end)
+    pcall(function() cam.CameraComponent:SetFieldOfView(tonumber(PX.camPreset().fov) or CONFIG.CAMERA_FOV) end)
     local okBlend = pcall(function()
         pc:SetViewTargetWithBlend(cam, CONFIG.CAMERA_BLEND_S, 4, 0.5, false)
     end)
@@ -2144,9 +2339,11 @@ local function cameraStart(v, shop)
         pcall(function() cam:K2_DestroyActor() end)
         return
     end
-    S.cam = { obj = cam, addr = addrOf(cam), center = center, angle = angle,
-              car = v, carAddr = addrOf(v), pc = pc, pcAddr = addrOf(pc) }
-    log("câmera: orbitando o carro")
+    S.cam = { obj = cam, addr = addrOf(cam), center = center, angle = sol.angle, lift = sol.lift,
+              free = sol.frac, geo = geo,
+              car = v, carAddr = addrOf(v), pcAddr = addrOf(pc), worldAddr = addrOf(world) }
+    log(string.format("câmera: orbitando o carro (ângulo %.0f, livre %.0f%%, subida %d cm, meio-comprimento %s, %d traces)",
+        sol.angle, sol.frac * 100, sol.lift, geo.ext and string.format("%.0f", geo.ext.half) or "?", geo.traces or 0))
 
     local gen = {}
     _G.MAFIABODYSHOP_camGen = gen
@@ -2158,6 +2355,15 @@ local function cameraStart(v, shop)
             return true
         end
         local c = S.cam
+        -- Mundo trocou (morte/recarga): a câmera, o carro e o PC guardados podem estar soltos;
+        -- valid()/addrOf neles já é acesso a UObject (crash 28/11 22:42 em FindProperty). Larga
+        -- tudo sem tocar. Só o mundo é relido (objeto novo).
+        if type(c) == "table" and addrOf(getWorld()) ~= c.worldAddr then
+            S.cam = nil
+            if handle then pcall(CancelDelayedAction, handle) end
+            _G.MAFIABODYSHOP_camLoop = nil
+            return true
+        end
         if not (S.open and type(c) == "table" and valid(c.obj)) then
             if handle then pcall(CancelDelayedAction, handle) end
             _G.MAFIABODYSHOP_camLoop = nil
@@ -2165,29 +2371,43 @@ local function cameraStart(v, shop)
         end
         -- O carro assenta/rola alguns cm ao estacionar; recentra a cada ~2 s (uma leitura só).
         ticks = ticks + 1
+        local g = c.geo
         if ticks % 20 == 0 and valid(c.car) and addrOf(c.car) == c.carAddr then
-            local l = nil
-            pcall(function() l = c.car:K2_GetActorLocation() end)
-            if l then
-                center.X, center.Y, center.Z = l.X, l.Y, l.Z + CONFIG.CAMERA_LOOK_Z_CM
+            local o, e = PX.carGeometry(c.car)
+            if o then
+                center.X, center.Y, center.Z = o.X, o.Y, o.Z
+                if e then g.ext = e end
             end
         end
-        c.angle = (c.angle + CONFIG.CAMERA_ORBIT_DEG) % 360
-        place(c.obj, c.angle)
+        -- Passo da órbita com colisão: 1-4 traces por passo de 100 ms (não por frame). Tapou
+        -- (parede chegando, ou C pediu nova vista): procura a próxima vista livre, para frente na
+        -- órbita ou alternando os lados depois do C.
+        local research = c.research
+        c.research = nil
+        local minFrac = tonumber(CONFIG.CAMERA_MIN_FRAC) or 0.8
+        local sol = PX.camSolve(g, (c.angle + (research and 0 or CONFIG.CAMERA_ORBIT_DEG)) % 360,
+            false, nil, c.lift)
+        if sol and sol.frac < minFrac then
+            sol = PX.camSolve(g, sol.angle, true, (not research) and 1 or nil) or sol
+            research = true
+        end
+        if sol then
+            -- Encosta na hora (nunca atravessa); afasta suave (sem salto ao sair de trás de algo).
+            if research or sol.frac < (c.free or 1) then
+                c.free = sol.frac
+            else
+                c.free = c.free + (sol.frac - c.free) * 0.25
+            end
+            c.angle, c.lift = sol.angle, sol.lift
+            local loc = lerp3(center, sol.want, c.free)
+            pcall(function() c.obj:K2_SetActorLocation(loc, false, {}, true) end)
+            pcall(function() c.obj:K2_SetActorRotation(PX.camAim(loc, center), true) end)
+        end
         -- O jogo pode trocar o view target (modos de câmera nativos); reafirma se acontecer.
         -- Se ele recusar por ~3 s seguidos, desiste e volta à câmera do jogador.
-        -- O PlayerController é guardado no início (getPC() é FindAllOf; nada de busca em loop);
-        -- só é readquirido, no máximo 1x/s, se o guardado morrer.
-        local pc2 = c.pc
-        if not (valid(pc2) and addrOf(pc2) == c.pcAddr) then
-            if not c.pcAt or os.time() - c.pcAt >= 1 then
-                c.pcAt = os.time()
-                pc2 = getPC()
-                c.pc, c.pcAddr = pc2, (valid(pc2) and addrOf(pc2)) or nil
-            else
-                pc2 = nil
-            end
-        end
+        -- O PlayerController NÃO fica guardado: um PC novo (respawn) deixaria o antigo solto e
+        -- valid() nele já crasha. getPC() é o UEHelpers do MafiaFreeRide (sem FindAllOf).
+        local pc2 = getPC()
         if valid(pc2) then
             local cur = nil
             pcall(function() cur = pc2:GetViewTarget() end)
@@ -3171,7 +3391,32 @@ local function commitNow(row)
     return finishCommit(row, price, moneyBefore)
 end
 
-local function askInline(text, onYes)
+-- title/plain: título e texto sem as dicas de tecla, para o diálogo da tela nativa.
+local function askInline(text, onYes, title, plain)
+    if S.native then
+        -- Na tela nativa Enter/Esc são do CarSelector: a confirmação é o diálogo do MafiaUI
+        -- (NÃO em foco). Sem ele, não faz nada (nunca confirma sozinho).
+        local ui = mafiaUI()
+        if ui and type(ui.Confirm) == "function" then
+            S.confirming = true
+            local ok, opened = pcall(ui.Confirm, title or T("Confirmar", "Confirm"), plain or text,
+                function()
+                    S.confirming = false
+                    if type(onYes) == "function" then pcall(onYes) end
+                    if render then render() end
+                end,
+                function()
+                    S.confirming = false
+                    S.status, S.statusErr = T("Cancelado.", "Cancelled."), false
+                    if render then render() end
+                end, { defaultNo = true })
+            if ok and opened then return end
+            S.confirming = false
+        end
+        S.status, S.statusErr = T("Não foi possível pedir confirmação.", "Could not ask for confirmation."), true
+        if render then render() end
+        return
+    end
     S.inlineConfirm = { onYes = onYes }
     S.status, S.statusErr = text, false
     if render then render() end
@@ -3200,7 +3445,7 @@ local function requestCommit(row)
                 S.confirming = false
                 S.status, S.statusErr = T("Compra cancelada.", "Purchase cancelled."), false
                 if render then render() end
-            end)
+            end, { defaultNo = true })
         if ok and opened then
             if render then render() end
             return true
@@ -3209,7 +3454,7 @@ local function requestCommit(row)
         log("MafiaUI.Confirm indisponível: " .. tostring(opened))
     end
     askInline(T("Confirmar compra? Enter: sim · Esc: não", "Confirm purchase? Enter: yes · Esc: no"),
-        function() commitNow(row) end)
+        function() commitNow(row) end, T("Confirmar compra", "Confirm purchase"), body)
     return true
 end
 
@@ -3273,8 +3518,22 @@ local function buildUi()
     panel:SetRenderTransformPivot({ X = 1, Y = 0.5 })
     panel:SetRenderScale({ X = CONFIG.SCALE, Y = CONFIG.SCALE })
 
+    -- Largura fixa: o painel não muda de tamanho nem de lugar entre as abas (captura de 28/11).
+    local fixed = construct(C.size, tree, "SizeBox")
+    fixed:SetWidthOverride(CONFIG.PANEL_WIDTH)
+    pcall(function() fixed:SetClipping(1) end) -- ClipToBounds: aba ou texto longo não alarga
+    panel:SetContent(fixed)
     local vbox = construct(C.vbox, tree, "VerticalBox")
-    panel:SetContent(vbox)
+    fixed:SetContent(vbox)
+
+    -- Caixa de altura fixa (2 linhas) com quebra de linha: dica e status não mexem na altura.
+    local function fixedHeight(tb, box)
+        pcall(function() tb:SetAutoWrapText(true) end)
+        local sz = construct(C.size, tree, "SizeBox")
+        sz:SetHeightOverride(CONFIG.TEXT_BOX_H)
+        sz:SetContent(box)
+        return sz
+    end
 
     -- TextBlock numa Border transparente: a cor do texto vem de SetContentColorAndOpacity.
     local function textInBox(color, minWidth, kind)
@@ -3362,11 +3621,11 @@ local function buildUi()
 
     -- Dica da aba (uma linha curta; vazia nas abas que não precisam).
     local hint, hintBox = textInBox(CONFIG.GREY_LIGHT, nil, "hint")
-    local hintSlot = padSlot(vbox, hintBox, { Left = 6, Top = 0, Right = 6, Bottom = 6 })
+    local hintSlot = padSlot(vbox, fixedHeight(hint, hintBox), { Left = 6, Top = 0, Right = 6, Bottom = 6 })
 
     -- Linhas
-    local visible = math.min(#currentRows(), CONFIG.MAX_VISIBLE_ROWS)
-    if visible < 1 then visible = 1 end
+    -- Sempre MAX_VISIBLE_ROWS linhas (as sobrando ficam ocultas e ocupam o espaço).
+    local visible = CONFIG.MAX_VISIBLE_ROWS
     local uiRows = {}
     for i = 1, visible do
         local rowBox = construct(C.border, tree, "Border")
@@ -3396,7 +3655,7 @@ local function buildUi()
 
     -- Status e rodapé
     local status, statusBox = textInBox(CONFIG.GOLD, nil, "body")
-    local statusSlot = padSlot(vbox, statusBox, { Left = 6, Top = 8, Right = 6, Bottom = 0 })
+    local statusSlot = padSlot(vbox, fixedHeight(status, statusBox), { Left = 6, Top = 8, Right = 6, Bottom = 0 })
     local footer, footerBox = textInBox(CONFIG.FOOTER_COLOR, nil, "hint")
     padSlot(vbox, footerBox, { Left = 6, Top = 6, Right = 6, Bottom = 0 })
 
@@ -3408,7 +3667,7 @@ local function buildUi()
         title = title, balance = bal, balanceBox = balBox, subtitle = sub,
         hint = hint, hintBox = hintBox,
         status = status, statusBox = statusBox,
-        footer = footer, shown = false, sig = tostring(S.tab) .. ":" .. tostring(#currentRows()),
+        footer = footer, shown = false, sig = tostring(S.tab),
         statusSlot = statusSlot, cache = {},
     }
 end
@@ -3429,10 +3688,11 @@ local function setText(cache, key, tb, s)
     pcall(function() tb:SetText(FText(s)) end)
 end
 
-local function setVisible(cache, key, widget, on)
+-- keepSpace: oculto (Hidden) em vez de recolhido; o layout não muda de altura.
+local function setVisible(cache, key, widget, on, keepSpace)
     if cache[key] == on then return end
     cache[key] = on
-    pcall(function() widget:SetVisibility(on and 3 or 1) end)
+    pcall(function() widget:SetVisibility(on and 3 or (keepSpace and 2 or 1)) end)
 end
 
 local function uiAlive()
@@ -3452,11 +3712,12 @@ end
 render = function()
     if not S.open then return false end
     if not S.tabs or #S.tabs < 1 then return false end
+    if S.native then return PX.nativeRender() end
     if S.tab < 1 then S.tab = 1 elseif S.tab > #S.tabs then S.tab = #S.tabs end
     local rows = currentRows()
     local visible = math.min(#rows, CONFIG.MAX_VISIBLE_ROWS)
     if visible < 1 then visible = 1 end
-    if visible ~= S.ui.visible or S.ui.sig ~= (tostring(S.tab) .. ":" .. tostring(#rows)) then
+    if S.ui.sig ~= tostring(S.tab) then -- remonta só na troca de aba (janela da barra de abas)
         local wasShown = S.ui.shown
         destroyUi()
         local ok, err = pcall(buildUi)
@@ -3482,8 +3743,7 @@ render = function()
     setText(ui.cache, "sub", ui.subtitle, string.format("%s  ·  %s  ·  %s",
         carName, tab and tab.name or "", rangeText(top, visible)))
     local hintText = (tab and CONFIG.TAB_HINTS[tab.id]) or ""
-    setText(ui.cache, "hint", ui.hint, hintText)
-    setVisible(ui.cache, "hintShow", ui.hintBox, hintText ~= "")
+    setText(ui.cache, "hint", ui.hint, hintText ~= "" and hintText or " ")
 
     for i, u in ipairs(ui.rows) do
         local idx = top + i - 1
@@ -3513,11 +3773,11 @@ render = function()
             setColor(u.cache, "bg", u.box, "SetBrushColor", idx == sel and CONFIG.ROW_SEL_BG or CONFIG.NO_BG)
             setColor(u.cache, "sw", u.swatch, "SetBrushColor", row.swatch or CONFIG.NO_BG)
         else
-            setVisible(u.cache, "show", u.box, false)
+            setVisible(u.cache, "show", u.box, false, true)
         end
     end
 
-    setText(ui.cache, "status", ui.status, S.status or "")
+    setText(ui.cache, "status", ui.status, (S.status and S.status ~= "") and S.status or " ")
     setColor(ui.cache, "statusColor", ui.statusBox, "SetContentColorAndOpacity",
         S.statusErr and CONFIG.RED or CONFIG.GOLD)
     setText(ui.cache, "footer", ui.footer, CONFIG.FOOTER)
@@ -3600,9 +3860,14 @@ local function openFor(v, isTest, shop)
         obj = v, addr = addrOf(v), name = nameOf(v), label = vehicleId(v),
         modelClass = classPathOf(v), modelKey = modelKeyOf(v), savedId = nil,
     }
+    S.car.friendly = S.car.modelKey and friendlyModel(S.car.modelKey) or S.car.label
     S.tab = 1
     S.sel = {}
     S.sel.top = 1
+    S.camIdx = 1
+    S.native = nil
+    S.openWorld = addrOf(getWorld())
+    S.openPc = addrOf(getPC())
     S.pending = {}
     S.inlineConfirm = nil
     S.confirming = false
@@ -3619,25 +3884,38 @@ local function openFor(v, isTest, shop)
     }
     S.tabs = buildTabs(v)
     S.status, S.statusErr = nil, false
-    local okB, errB = pcall(buildUi)
-    if not okB then
-        log("UI indisponível: " .. tostring(errB))
-        destroyUi()
-        S.open = false
-        S.shop, S.title = nil, nil
-        return false, "UI indisponível"
+    local native = CONFIG.NATIVE_SCREEN and PX.nativeOpen()
+    if not native then
+        local okB, errB = pcall(buildUi)
+        if not okB then
+            log("UI indisponível: " .. tostring(errB))
+            destroyUi()
+            S.open = false
+            S.shop, S.title = nil, nil
+            return false, "UI indisponível"
+        end
+        -- Preenche antes de mostrar: a primeira abertura saía só com as abas (28/11).
+        render()
+        show(true)
+        blockMove(true)
     end
-    show(true)
-    blockMove(true)
     -- Normal (E/G): câmera. Teste por API: só com oficina explícita (deixa a sonda livre).
     if shop or not isTest then cameraStart(v, shop) end
-    log("aberto: " .. S.car.label .. (shop and (" na " .. tostring(shop.name or shop.id)) or "")
+    log("aberto" .. (native and " (tela nativa)" or " (painel)") .. ": " .. S.car.label
+        .. (shop and (" na " .. tostring(shop.name or shop.id)) or "")
         .. " (" .. tostring(#currentRows()) .. " opções na aba " .. S.tabs[S.tab].name .. ")")
     return true
 end
 
-close = function(reason)
+-- worldGone: o mundo trocou; nenhum UObject guardado (carro, câmera) é tocado.
+close = function(reason, worldGone)
     if not S.open then return false end
+    if worldGone then S.car = nil; S.cam = nil end
+    if S.native then
+        S.native = nil -- antes do Close: o onClose do seletor não fecha de novo
+        local cs = PX.selectorApi()
+        if cs and not worldGone then pcall(cs.Close, "bodyshop: " .. tostring(reason)) end
+    end
     if S.confirming then
         S.confirming = false
         cancelUiConfirm("bodyshop fechou")
@@ -3670,11 +3948,39 @@ local function openNearby()
     end
     local pawn = getPlayer()
     if not pawn then return false end
-    local v, d = findNearbyVehicle(pawn)
-    if not v then log("nenhum carro a até " .. CONFIG.RANGE_M .. " m"); return false end
-    if d and d > CONFIG.RANGE_M then return false end
+    local v, d, anyD = findNearbyVehicle(pawn)
+    local range = math.floor(CONFIG.RANGE_M + 0.5)
+    if not v or (d and d > CONFIG.RANGE_M) then
+        log("nenhum carro a até " .. CONFIG.RANGE_M .. " m"
+            .. (anyD and string.format(" (o mais perto a %.1f m)", anyD) or ""))
+        if anyD and anyD <= 40 then
+            PX.toast(string.format(T("Nenhum carro a até %d m. O mais perto está a %d m.",
+                "No car within %d m. The nearest is %d m away."), range, math.floor(anyD + 0.5)))
+        else
+            PX.toast(string.format(T("Nenhum carro a até %d m.", "No car within %d m."), range))
+        end
+        return false
+    end
     -- Perto de uma vaga, herda o contexto daquela oficina (título, câmera, ponto de spawn).
-    return openFor(v, false, shopForVehicle(v))
+    local ok, why = openFor(v, false, shopForVehicle(v))
+    if not ok then PX.toast(PX.openFailText(why)) end
+    return ok
+end
+
+-- Aviso na tela (MafiaUI.Toast). A falha do G não fica muda (captura de 28/11).
+function PX.toast(text, kind)
+    local ui = mafiaUI()
+    if ui and type(ui.Toast) == "function" then pcall(ui.Toast, text, 4, kind or "warn") end
+end
+
+function PX.openFailText(why)
+    if why == "fora do Free Ride" then
+        return T("A oficina não abre durante missões (F12: permitir em missões).",
+            "The body shop does not open during missions (F12: allow during missions).")
+    elseif why == "UI indisponível" then
+        return T("A tela da oficina não abriu.", "The body shop screen did not open.")
+    end
+    return T("Este carro não pode ser personalizado agora.", "This car cannot be customized right now.")
 end
 
 ---------------------------------------------------------------------------
@@ -3771,7 +4077,8 @@ local function doSavedDelete(row)
             log("apagar da garagem falhou: " .. tostring(okD and why or done))
         end
         refreshTabs()
-    end)
+    end, T("Apagar da garagem", "Delete from the garage"),
+        string.format(T("Apagar %s da garagem?", "Delete %s from the garage?"), nm))
 end
 
 local function activateSaved(row)
@@ -3813,6 +4120,315 @@ local function guardPauseAfterEsc(ui)
     if ui and type(ui.GuardPauseAfterEsc) == "function" then pcall(ui.GuardPauseAfterEsc, "bodyshop") end
 end
 
+---------------------------------------------------------------------------
+-- Tela nativa: MafiaUI.CarSelector com o carro REAL na órbita do bodyshop (decisão de 28/11).
+-- O componente só recebe tabelas Lua; a lista é remontada de S.tabs a cada mudança. Teclas são
+-- do componente: foco = prévia ao vivo (como as setas do painel antigo), F/Enter = aplicar ou
+-- comprar (confirmação com NÃO em foco acima de CONFIRM_ABOVE), C = enquadramento da órbita,
+-- V = visão livre, Esc = fechar (o componente arma o guarda do pause). Fechar reverte a prévia.
+---------------------------------------------------------------------------
+function PX.selectorApi()
+    local m = mafiaUI()
+    if m and type(m.CarSelector) == "table" and type(m.CarSelector.Open) == "function" then return m.CarSelector end
+    return nil
+end
+
+-- Corta sem partir um caractere UTF-8.
+function PX.short(s, max)
+    s = tostring(s or "")
+    if #s <= max then return s end
+    local cut = max - 3
+    while cut > 1 do
+        local b = s:byte(cut + 1)
+        if not b or b < 128 or b >= 192 then break end
+        cut = cut - 1
+    end
+    return (s:sub(1, cut):gsub("%s+$", "")) .. "..."
+end
+
+function PX.int(n) return tostring(math.floor((tonumber(n) or 0) + 0.5)) end
+
+-- Linha no estado PAGO (sem a prévia): é o "equipado" da lista nativa.
+function PX.rowIsPaid(row)
+    local saved = S.pending
+    S.pending = {}
+    local ok, r = pcall(rowIsCurrent, row)
+    S.pending = saved
+    return ok and r == true
+end
+
+PX.SWATCH_KINDS = { exterior = true, interior = true, plate_color = true }
+-- Função (não tabela): T() no carregamento do mod ainda não sabe o idioma do jogo.
+function PX.savedAction(kind)
+    if kind == "saved_save" then return T("Registrar", "Register") end
+    if kind == "saved_apply" then return T("Aplicar", "Apply") end
+    if kind == "saved_spawn" then return T("Retirar", "Retrieve") end
+    if kind == "saved_delete" then return T("Apagar", "Delete") end
+    return ""
+end
+
+-- Rótulo do que está no carro (estado pago) para o aspecto da linha.
+function PX.paidLabel(tab, row)
+    local m = PX.paidMods()
+    if row.kind == "part" then
+        return (m and m.hidden[row.part]) and T("Removida", "Removed") or T("No carro", "On the car")
+    elseif row.kind == "acc" then
+        return (m and m.acc[row.acc]) and T("No carro", "On the car") or T("Sem", "None")
+    end
+    for _, r in ipairs(tab.rows or {}) do
+        if r.kind == row.kind and (row.kind ~= "perf" or r.cat == row.cat) and PX.rowIsPaid(r) then
+            return r.label
+        end
+    end
+    return "—"
+end
+
+function PX.enginePct(stage)
+    local mult = CONFIG.ENGINE_MULTS[(tonumber(stage) or 0) + 1] or 1
+    local pct = math.floor((mult - 1) * 100 + 0.5)
+    if pct == 0 then return T("Série", "Stock") end
+    return string.format("%+d%%", pct)
+end
+
+-- Efeito de um nível de DESEMPENHO: o multiplicador do primeiro campo da categoria (os
+-- campos de uma categoria andam juntos). Dado real do CONFIG; nada estimado.
+function PX.perfPct(catId, level)
+    if (tonumber(level) or 0) <= 0 then return T("Série", "Stock") end
+    for _, c in ipairs(CONFIG.PERF_CATEGORIES) do
+        if c.id == catId then
+            local names = {}
+            for f in pairs(c.fields) do names[#names + 1] = f end
+            table.sort(names)
+            local v = names[1] and c.fields[names[1]][level]
+            if not v then return "?" end
+            if CONFIG.PERF_ADDITIVE[names[1]] then return string.format("%+.2f", v) end
+            return string.format("%+d%%", math.floor((v - 1) * 100 + 0.5))
+        end
+    end
+    return "?"
+end
+
+function PX.catLabel(catId)
+    for _, c in ipairs(CONFIG.PERF_CATEGORIES) do if c.id == catId then return c.label or c.id end end
+    return tostring(catId)
+end
+
+-- Coluna da direita: modelo, o que a linha muda (atual -> novo), preço e saldo depois; barras
+-- antes/depois só onde há níveis reais (MOTOR e DESEMPENHO).
+function PX.nativeDetail(tab, row, paid, price, bal)
+    local name = (S.car and (S.car.friendly or S.car.label)) or "?"
+    local d = { brand = name:match("^(%S+)") or name, rows = {}, bars = {} }
+    local rows, vmax = d.rows, CONFIG.NATIVE_VALUE_MAX
+    rows[1] = { label = T("Modelo", "Model"), value = PX.short(name, vmax) }
+    if row.kind == "none" then return d end
+    if row.kind:sub(1, 6) == "saved_" then
+        rows[2] = { label = T("Ação", "Action"), value = PX.savedAction(row.kind) }
+        if type(row.rec) == "table" then
+            rows[3] = { label = T("Carro", "Car"), value = PX.short(PX.garageName(PX.garage(), row.rec), vmax) }
+        end
+        return d
+    end
+    rows[#rows + 1] = { label = T("Atual", "Current"), value = PX.short(PX.paidLabel(tab, row), vmax) }
+    rows[#rows + 1] = { label = T("Novo", "New"), value = PX.short(row.label, vmax) }
+    local priceText
+    if paid then priceText = T("Já instalado", "Already fitted")
+    elseif price > 0 then priceText = PX.int(price)
+    else priceText = T("Grátis", "Free") end
+    rows[#rows + 1] = { label = T("Preço", "Price"), value = priceText }
+    if not paid and price > 0 and bal ~= nil then
+        rows[#rows + 1] = { label = T("Saldo depois", "Balance after"), value = PX.int(bal - price) }
+    end
+    if row.kind == "engine" then
+        local from, max = (S.original and S.original.engineStage) or 0, #CONFIG.ENGINE_MULTS - 1
+        rows[#rows + 1] = { label = T("Potência", "Power"),
+            value = PX.enginePct(from) .. "  >  " .. PX.enginePct(row.stage) }
+        if max > 0 then
+            d.bars[1] = { label = T("Estágio do motor", "Engine stage"), value = from / max,
+                          after = row.stage / max, steps = max }
+        end
+    elseif row.kind == "perf" then
+        local from, max = PX.paidPerf(row.cat), PX.perfMaxLevel()
+        rows[#rows + 1] = { label = T("Efeito", "Effect"),
+            value = PX.perfPct(row.cat, from) .. "  >  " .. PX.perfPct(row.cat, row.level) }
+        if max > 0 then
+            d.bars[1] = { label = PX.catLabel(row.cat), value = from / max, after = row.level / max, steps = max }
+        end
+    end
+    return d
+end
+
+function PX.nativeItem(tab, row, idx, bal)
+    local saved, none = row.kind:sub(1, 6) == "saved_", row.kind == "none"
+    local paid = not saved and not none and PX.rowIsPaid(row)
+    local price = tonumber(row.price) or 0
+    local it = { id = tostring(tab.id) .. ":" .. idx, title = row.label, enabled = not none, equipped = paid }
+    if PX.SWATCH_KINDS[row.kind] and type(row.swatch) == "table" then it.swatch = row.swatch end
+    if not saved and not none and not paid and price > 0 then
+        it.price = PX.int(price)
+        if bal ~= nil and bal < price then it.priceColor = "red" end
+    end
+    if saved then
+        it.primaryLabel = PX.savedAction(row.kind)
+    elseif not paid and price > 0 then
+        it.primaryLabel = T("Comprar", "Buy")
+    else
+        it.primaryLabel = T("Aplicar", "Apply")
+    end
+    it.detail = PX.nativeDetail(tab, row, paid, price, bal)
+    return it
+end
+
+function PX.nativeTabs()
+    local bal = money()
+    local out = {}
+    for i, t in ipairs(S.tabs or {}) do
+        local items = {}
+        local marked = false
+        for k, r in ipairs(t.rows or {}) do
+            local it = PX.nativeItem(t, r, k, bal)
+            -- ARO/PNEU: "De série" e o item do catálogo com o mesmo mesh contam como o mesmo
+            -- (sem cobrança); só o primeiro leva o losango, como a lista nativa (um equipado).
+            if it.equipped and (r.kind == "rim" or r.kind == "tire") then
+                if marked then it.equipped = false end
+                marked = true
+            end
+            items[k] = it
+        end
+        -- Abre cada aba no item equipado (como a aba ESTILOS nativa).
+        local sel = S.sel[i]
+        if not sel then
+            for k, it in ipairs(items) do if it.equipped then sel = k; break end end
+        end
+        out[i] = { id = t.id, label = t.name, listTitle = t.name, countFormat = "position",
+                   items = items, selected = sel or 1 }
+    end
+    return out
+end
+
+function PX.nativeMessage()
+    if S.status and S.status ~= "" then return S.status, S.statusErr and "red" or "yellow" end
+    local tab = S.tabs and S.tabs[S.tab]
+    return (tab and CONFIG.TAB_HINTS[tab.id]) or "", "greyLight"
+end
+
+function PX.nativeRender()
+    local cs = PX.selectorApi()
+    if not (cs and S.native and S.open) then return false end
+    local bal = money()
+    local msg, color = PX.nativeMessage()
+    local ok, done = pcall(cs.Update, { tabs = PX.nativeTabs(), tab = S.tab,
+        balance = bal and PX.int(bal) or nil, message = msg, messageColor = color })
+    return ok and done == true
+end
+
+function PX.carAlive()
+    local v = S.car and S.car.obj
+    if valid(v) and addrOf(v) == S.car.addr then return v end
+    return nil
+end
+
+-- Foco num item: prévia ao vivo (sem cobrar). Abrir e trocar de aba NÃO prevê nada (como o
+-- painel antigo): o foco inicial é o item equipado.
+function PX.nativeFocus(idx)
+    if not (S.open and S.native) then return end
+    idx = tonumber(idx) or 1
+    local moved = S.sel[S.tab] ~= nil and S.sel[S.tab] ~= idx
+    S.sel[S.tab] = idx
+    if S.skipFocusPreview then S.skipFocusPreview = false; return PX.nativeRender() end
+    local row = currentRows()[idx]
+    if moved then S.status, S.statusErr = nil, false end
+    local v = PX.carAlive()
+    if row and v and row.previewable ~= false and row.kind ~= "none" then
+        local ok, why = previewRow(v, row)
+        if not ok then
+            S.status, S.statusErr = T("O carro recusou esta opção.", "The car rejected this option."), true
+            log("prévia falhou: " .. tostring(why))
+        end
+    end
+    PX.nativeRender()
+end
+
+function PX.nativeTab(idx)
+    if not (S.open and S.native) then return end
+    S.tab = math.max(1, math.min(tonumber(idx) or 1, #(S.tabs or {})))
+    S.status, S.statusErr = nil, false
+    S.skipFocusPreview = true
+end
+
+-- C: próximo enquadramento da órbita e um quarto de volta (a órbita continua girando).
+function PX.cameraCycle()
+    local list = PX.camPresets()
+    S.camIdx = ((S.camIdx or 1) % #list) + 1
+    local c = S.cam
+    if type(c) == "table" and valid(c.obj) and addrOf(c.obj) == c.addr then
+        c.angle = ((c.angle or 0) + 90) % 360
+        c.lift = 0
+        c.research = true -- o próximo passo do laço procura vista livre neste ângulo (traces só aqui)
+        pcall(function() c.obj.CameraComponent:SetFieldOfView(tonumber(PX.camPreset().fov) or CONFIG.CAMERA_FOV) end)
+    elseif CONFIG.CAMERA then
+        local v = PX.carAlive()
+        if v then cameraStart(v, S.shop) end
+    else
+        S.status, S.statusErr = T("Câmera cinematográfica desligada no F12.", "Cinematic camera is off in F12."), false
+        PX.nativeRender()
+    end
+end
+
+function PX.nativeAction(id, idx)
+    if not (S.open and S.native) then return end
+    if id == "camera" then return PX.cameraCycle() end
+    if id ~= "primary" then return end
+    local row = currentRows()[tonumber(idx) or S.sel[S.tab] or 1]
+    if not row then return end
+    S.status, S.statusErr = nil, false
+    activateRow(row)
+    if S.open and S.native then PX.nativeRender() end
+end
+
+function PX.nativeClosed(reason)
+    if not S.native then return end
+    S.native = nil
+    if S.open then close("tela: " .. tostring(reason), reason == "mundo trocou") end
+end
+
+-- Abre a tela nativa. false = sem componente/recusou; quem chama cai no painel antigo.
+function PX.nativeOpen()
+    local cs = PX.selectorApi()
+    if not cs then return false end
+    S.native = true
+    S.skipFocusPreview = true
+    local bal = money()
+    local msg, color = PX.nativeMessage()
+    local spec = {
+        title = S.title or CONFIG.TITLE,
+        balance = bal and PX.int(bal) or nil,
+        background = "veil",
+        hidePlayer = true,
+        listRight = CONFIG.NATIVE_LIST_RIGHT,
+        titleMax = CONFIG.NATIVE_TITLE_MAX, titleMaxBadge = CONFIG.NATIVE_TITLE_MAX_PRICE,
+        tabs = PX.nativeTabs(), tab = S.tab,
+        actions = {
+            { id = "primary", key = "F", label = T("Aplicar", "Apply") },
+            { id = "camera", key = "C", label = T("Câmera", "Camera") },
+            { id = "view", key = "V", label = T("Visão", "View") },
+            { id = "exit", key = "Esc", label = T("Sair", "Exit") },
+        },
+        message = msg, messageColor = color,
+        onFocus = function(_, idx) try("foco", PX.nativeFocus, idx) end,
+        onTab = function(_, idx) try("aba", PX.nativeTab, idx) end,
+        onAction = function(id, _, idx) try("ação", PX.nativeAction, id, idx) end,
+        onClose = function(reason) try("tela fechou", PX.nativeClosed, reason) end,
+    }
+    local ok, opened, why = pcall(cs.Open, spec)
+    if not (ok and opened) then
+        S.native, S.skipFocusPreview = nil, false
+        log("tela nativa indisponível (painel antigo): " .. tostring(ok and why or opened))
+        return false
+    end
+    return true
+end
+
+
 local function onKey(name)
     if name == "g" then
         if S.open then return close("G") end
@@ -3822,11 +4438,17 @@ local function onKey(name)
         local garage = rawget(_G, "MafiaGarage")
         if type(garage) == "table" and type(garage.OwnsKey) == "function" then
             local okK, owns = pcall(garage.OwnsKey, "G")
-            if okK and owns then return false end
+            if okK and owns then
+                -- A garagem responde ao mesmo G (aviso/tela dela): registra para não ficar mudo.
+                log("G: a tecla é da garagem agora (aviso ou tela dela); a oficina não abre")
+                return false
+            end
         end
         -- Com oficinas cadastradas, o G só abre se a "oficina móvel" estiver ligada no F12.
         if #CONFIG.SHOPS > 0 and not CONFIG.MOBILE then
             log("G desligado: use a vaga da oficina (E). Ligue \"Oficina móvel\" no F12.")
+            PX.toast(T("Oficina móvel desligada: use a vaga da oficina (E) ou ligue no F12.",
+                "Mobile body shop is off: use the shop bay (E) or turn it on in F12."))
             return false
         end
         return openNearby()
@@ -3834,6 +4456,12 @@ local function onKey(name)
     if name == "e" then
         if S.open then return end
         if rawget(_G, "MAFIABODYSHOP_TEST_MODE") then return end
+        -- MafiaEvents: com o aviso de um evento de rua na tela, o E é do evento.
+        local ev = rawget(_G, "MafiaEvents")
+        if type(ev) == "table" and type(ev.ClaimsInteract) == "function" then
+            local oke, evClaimed = pcall(ev.ClaimsInteract)
+            if oke and evClaimed then return end
+        end
         local p, shop = S.promptVehicle, S.promptShop
         if not (S.promptShown and type(p) == "table" and shop) then return end
         local v = p.obj
@@ -3864,6 +4492,8 @@ local function onKey(name)
         return openFor(v, false, shop)
     end
     if not S.open then return end
+    -- Tela nativa: setas, A/D, F/Enter, C, V e Esc são do MafiaUI.CarSelector (callbacks abaixo).
+    if S.native then return end
     if S.confirming then return end
     local ui = mafiaUI()
     if ui and type(ui.IsConfirmOpen) == "function" then
@@ -3928,6 +4558,10 @@ end
 ---------------------------------------------------------------------------
 local function watch()
     if not S.open then return end
+    -- Mundo trocou: nada guardado é tocado (memória ponte-nao-tocar-uobject-guardado).
+    if S.openWorld and addrOf(getWorld()) ~= S.openWorld then return close("mundo trocou", true) end
+    -- PlayerController novo (respawn, crash de 28/11 22:42): fecha sem tocar no que estava guardado.
+    if S.openPc and addrOf(getPC()) ~= S.openPc then return close("jogador trocou", true) end
     local v = S.car and S.car.obj
     if not valid(v) or addrOf(v) ~= S.car.addr or nameOf(v) ~= S.car.name then
         return close("carro sumiu")
@@ -4058,6 +4692,15 @@ local function registerMenu()
         end,
     }
 
+    CONFIG.NATIVE_SCREEN = setting("native_screen", CONFIG.NATIVE_SCREEN) == true
+    options[#options + 1] = {
+        id = "native_screen", name = T("Tela nativa", "Native screen"), kind = "bool",
+        get = function() return CONFIG.NATIVE_SCREEN == true end,
+        set = function(v)
+            CONFIG.NATIVE_SCREEN = v == true
+            if S.open then close("tela trocada no menu") end
+        end,
+    }
     options[#options + 1] = {
         id = "mobile", name = T("Oficina móvel (G em qualquer lugar)", "Mobile body shop (G anywhere)"), kind = "bool",
         get = function() return CONFIG.MOBILE == true end,
@@ -4188,6 +4831,10 @@ _G.MafiaBodyshop = {
         composeUpgrade = PX.composeUpgrade, normalizePerf = PX.normalizePerf,
         normalizeRecord = normalizeRecord, partAllowed = PX.partAllowed, partLabel = PX.partLabel,
         perfLevelPrice = PX.perfLevelPrice,
+        -- tela nativa (2026-11-29): textos da coluna da direita
+        short = PX.short, enginePct = PX.enginePct, perfPct = PX.perfPct, int = PX.int,
+        -- câmera com colisão (2026-11-28)
+        camFrameDist = PX.camFrameDist, camSolve = PX.camSolve,
     },
 
     -- Visual completo para a garagem (MafiaGarage): a aba CARROS SALVOS é a garagem.

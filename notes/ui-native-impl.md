@@ -488,3 +488,16 @@ onTab/onClose`). Medidas em `CONFIG.CAR_SELECTOR`, tiradas de `ui-ref-native-gar
 - Verificado ao vivo (canal y, 28/11 22:03–22:11): abrir, foco, C, V, Esc sem pause, HUD/câmera/
   entrada restaurados. Capturas `production/qa/evidence/garage-native-*.png`.
 - Não verificado: navegação com muitos itens (só 1 registro no save) e a rolagem.
+
+
+## 2026-11-28 (noite) — CarSelector: extensões para o bodyshop (compatíveis com a garagem)
+
+- Item: `swatch {R,G,B,A}` (quadrado com contorno antes do texto), `equipped` (losango vazado à
+  esquerda, amarelo no foco), `price` + `priceColor` (losango + valor à direita; `badge` vence).
+- Aba: `countFormat = "position"` ("sel/n"), `selected` (foco inicial por aba). Spec: `tabWindow`
+  (padrão `TAB_WINDOW` 5 de `MAX_TABS` 6 widgets, ‹ › quando há mais), `listRight`, `titleMax`,
+  `titleMaxBadge`, `messageColor`. Barras: `after` (antes/depois: ganho amarelo, perda vermelha,
+  marcador no depois) e `steps` (segmentos reais, mesma largura total).
+- Mensagem do rodapé agora no tamanho `hint`. `Confirm(title, body, onYes, onNo, opts)`:
+  `opts.defaultNo` abre com NÃO em foco.
+- A garagem não mudou de spec; captura `bodyshop-native-garage-regression.png` igual à de 28/11.
