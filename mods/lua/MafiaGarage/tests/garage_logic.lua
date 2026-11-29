@@ -183,5 +183,27 @@ ok(X.parseDb('{"cars": {}}') == nil, "sem nextId: nil")
 local dup = X.parseDb(JSON.encode({ nextId = 1, cars = { { id = "g5", model = "Dufort30" }, { id = "g5", model = "Bolt" } } }))
 ok(dup and #dup.cars == 1 and dup.nextId == 6, "id repetido descartado; nextId acima do maior id")
 
+---------------------------------------------------------------------------
+-- Tela da garagem (2026-11-28): toque x segurar, placa e ficha do carro
+---------------------------------------------------------------------------
+local TAP = C.TAP_MAX_SEC
+ok(X.isTap(10, 10 + TAP * 0.5, TAP), "toque curto abre a tela do mod")
+ok(not X.isTap(10, 10 + TAP + 1, TAP), "segurar (tela nativa) não abre a do mod")
+ok(X.isTap(10, 10 + TAP, TAP), "limite exato conta como toque")
+ok(not X.isTap(10, 9, TAP) and not X.isTap(nil, 1, TAP), "tempo invertido ou ausente: não é toque")
+ok(X.plateText({ l1 = 9, l2 = 0, l3 = 5, l4 = 4 }) == "9054", "placa de dígitos vira texto")
+ok(X.plateText({ l1 = 12, l2 = 3, l3 = 4, l4 = 5 }) == "12-3-4-5", "placa fora de 0..9 separada por traço")
+ok(X.plateText(nil) == nil, "sem placa: nil")
+local det = X.recordDetail(X.fromBodyshopRecord(bodyshopRecord(1), "g1"), "stored")
+ok(det.brand == "Dufort", "marca = primeira palavra do modelo (" .. tostring(det.brand) .. ")")
+ok(#det.rows == 5 and #det.bars == 3, "ficha: 5 linhas (com situação) e 3 barras")
+ok(det.rows[3].value == "1234", "ficha mostra a placa")
+ok(det.rows[4].value == "Livery B", "ficha mostra a pintura sem sublinhado")
+ok(det.bars[1].value == 1 and det.bars[3].value == 1, "estado ausente = barras cheias")
+local det2 = X.recordDetail({ model = "BoltModel1", look = {}, condition = { engine = 0.6, fuel = 0.35 } }, nil)
+ok(#det2.rows == 4 and near(det2.bars[1].value, 0.6) and near(det2.bars[3].value, 0.35), "barras seguem o estado salvo")
+ok(det2.bars[3].label:find("35%%") ~= nil, "rótulo da barra traz a porcentagem")
+ok(type(X.recordDetail(nil).rows) == "table", "registro nil não quebra a ficha")
+
 print(string.format("[MafiaGarage][test] garage_logic: %d ok, %d falha(s)", pass, fail))
 return fail == 0, pass, fail

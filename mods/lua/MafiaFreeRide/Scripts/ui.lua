@@ -43,6 +43,9 @@
 --                                    Ligado por CONFIG.MissionHUD (F12), ligado por padrão com subs; F12 desliga.
 --   UI nativa é experimental (CONFIG.NativeUI, F12): XAML -> UNoesisInstance, um widget por tipo,
 --   fixado no RootSet; qualquer falha retorna false e o chamador segue com o UMG.
+--   CarSelector.Open(spec) / Update(patch) / Close(reason) / IsOpen() / Key(name) / SetSubject(loc)
+--                                 -> tela cheia no estilo da garagem nativa (lista, abas A/D, ficha,
+--                                    barras, rodapé de teclas, câmera própria; notes/ui-native-impl.md)
 --   Color(kind), Colors, Config, State, Key(name), IsConfirmOpen(), CloseConfirm(reason)
 --
 -- Regras seguidas: nenhum FSlateFontInfo/FSlateColor/FSlateBrush montado à mão. A fonte é
@@ -120,6 +123,11 @@ local CONFIG = {
         button = { size = 20, font = "body", color = "greyLight" },
         hud = { size = 22, font = "body", color = "white" },
         loot = { size = 22, font = "body", color = "white" },
+        -- CarSelector (tela da garagem nativa, medida em ui-ref-native-garage-cars-list.png)
+        screenTitle = { size = 25, font = "body", color = "yellow" },
+        keycap = { size = 18, font = "body", color = "pureBlack" },
+        brand = { size = 34, font = "title", face = true, color = "white" },
+        display = { size = 44, font = "title", face = true, color = "white" },
     },
     DEFAULT_KIND = "body",
 
@@ -135,6 +143,7 @@ local CONFIG = {
         black75 = { R = 0.149, G = 0.149, B = 0.149, A = 0.80 },
         black92 = { R = 0.149, G = 0.149, B = 0.149, A = 0.92 },
         pureBlack = { R = 0, G = 0, B = 0, A = 1.0 },
+        pureBlack15 = { R = 0, G = 0, B = 0, A = 0.15 },          -- véu do CarSelector sobre o mundo
         scrim = { R = 0, G = 0, B = 0, A = 0.65 },
         white25 = { R = 0.910, G = 0.910, B = 0.910, A = 0.25 },
         white35 = { R = 0.910, G = 0.910, B = 0.910, A = 0.35 },
@@ -196,6 +205,41 @@ local CONFIG = {
         POSITION = { X = -60, Y = 200 },   -- canto superior direito (nativo: right 83, top 230)
         MAX_WIDTH = 520,
         DEFAULT_SECONDS = 3,
+    },
+    -- CarSelector: posições em px de referência 1920x1080 (o UMG escala pelo DPI do viewport).
+    -- Colunas da direita ancoradas à direita (x medido da esquerda numa tela de 1920).
+    CAR_SELECTOR = {
+        Z = 75,
+        WATCH_MS = 200,
+        VISIBLE = 11,            -- linhas visíveis; a última fica em degradê se houver mais
+        ROW_STEP = 44,
+        MAX_TABS = 4, MAX_ROWS = 6, MAX_BARS = 4, MAX_ACTIONS = 6, SEGMENTS = 5,
+        X_LEFT = 93, X_RIGHT = 1826, LIST_RIGHT = 515, ITEM_X = 134,
+        Y_TITLE = 97, TITLE_LINE_LEFT = 225, TITLE_LINE_RIGHT = 210,
+        Y_TABS = 208, TAB_PAD = 26,
+        Y_LIST_HEAD = 320, Y_LIST_LINE = 343, Y_ITEMS_TOP = 369,
+        SCROLL_X = 556, SCROLL_TOP = 365, SCROLL_H = 547, SCROLL_MIN = 40,
+        STATS_X = 1422, STATS_W = 404, BRAND_X = 1624, Y_BRAND = 218, Y_STATS = 304,
+        STAT_ROW_H = 37, SEG_W = 76, SEG_GAP = 6, SEG_H = 9, MARKER = 8,
+        Y_FOOTER_LINE = 988, Y_FOOTER = 1024, KEYCAP = 30, ACTION_GAP = 40,
+        FADE_OPACITY = 0.35,
+        VEIL = "pureBlack15", COLUMN = "pureBlack",
+        -- Escurecimento das laterais: faixas sobrepostas de pureBlack com alfa crescente para a
+        -- borda (aproxima o degradê nativo; sem textura de gradiente no jogo).
+        SHADE_W = 760, SHADE_STEPS = 19, SHADE_EDGE_A = 0.82,
+        SEG_EMPTY_A = 0.55,
+        TITLE_MAX = 30, TITLE_MAX_BADGE = 22, -- caracteres do item antes de "..." (com selo à direita)
+        -- Ângulos da câmera (C alterna): yaw relativo à frente do carro, distância e altura em cm.
+        CAMERAS = {
+            -- medidos ao vivo (28/11) com um Eckhart Solitaire: 640 cm enchia a tela
+            { yaw = 35, dist = 1000, height = 220, fov = 50 },
+            { yaw = -40, dist = 620, height = 110, fov = 55 },
+            { yaw = 100, dist = 1100, height = 380, fov = 45 },
+        },
+        LOOK_Z = 60,
+        CAMERA_BLEND_S = 0.35,
+        VIEW_MISS_MAX = 30,      -- reafirma o view target por ~6 s; depois desiste da câmera
+        BACK_TEXT = T("VOLTAR", "BACK"),
     },
     CONFIRM = {
         WIDTH = 640,                        -- nativo: painel de 800, conteúdo 640
@@ -1828,6 +1872,8 @@ end
 -- Desenha as linhas a partir de S.promptOwners. Devolve false se uma linha necessária não pôde
 -- ser montada.
 local function renderPrompts()
+    -- Seletor de carros em tela cheia: nenhum prompt por cima (os donos continuam registrados).
+    if S.cs then hideAllPrompts(); return true end
     local now = os.clock()
     local list = {}
     for owner, e in pairs(S.promptOwners) do
@@ -2160,6 +2206,89 @@ local function Confirm(title, body, onYes, onNo)
     return true
 end
 
+---------------------------------------------------------------------------
+-- Guarda do Esc. As teclas do UE4SS não consomem a entrada: o Esc que fecha um menu de mod
+-- também chega ao jogo, que abre o menu de pausa nativo. Quem fecha algo com Esc chama
+-- armEscGuard (API: GuardPauseAfterEsc). Durante ESC_GUARD.WINDOW_MS, se o pause nativo
+-- abrir, ele é fechado por GoBack() no view model, o mesmo efeito do Esc dentro do pause
+-- (verificado ao vivo em 2026-11-28, build 24975580). F12/G não abrem o pause.
+-- O presenter (BP_PauseMenuPresenter_C, subobjeto do BP_GameUI_C) é achado com FindFirstOf
+-- só no momento da tecla, no máximo uma vez por mundo+HUD, e o cache é conferido pelo
+-- endereço do mundo e do HUD antes de tocar no objeto. O view model é novo a cada abertura
+-- e é lido do presenter na hora. Esc sem menu de mod aberto não arma nada.
+---------------------------------------------------------------------------
+local ESC_GUARD = { WINDOW_MS = 700, POLL_MS = 50 }
+
+local function hudAddr()
+    local pc = getPC()
+    if not pc then return nil end
+    local ok, hud = pcall(function() return pc:GetHUD() end)
+    if not ok then return nil end
+    return addrOf(hud)
+end
+
+local function pausePresenter(waddr, haddr)
+    local c = S.pauseUI
+    if type(c) == "table" and c.worldAddr == waddr and c.hudAddr == haddr
+        and valid(c.obj) and addrOf(c.obj) == c.addr then
+        return c.obj
+    end
+    S.pauseUI = nil
+    local ok, p = pcall(FindFirstOf, "PauseMenuPresenter")
+    if not (ok and valid(p)) then return nil end
+    local okO, outer = pcall(function() return p:GetOuter() end)
+    if not (okO and addrOf(outer) == haddr) then return nil end -- de outro HUD: não usa
+    S.pauseUI = { obj = p, addr = addrOf(p), worldAddr = waddr, hudAddr = haddr }
+    return p
+end
+
+-- Uma checagem do guarda. true = terminou (fechou o pause, janela acabou ou contexto mudou).
+local function escGuardPoll(g)
+    if S.escGuard ~= g then return true end
+    g.ticks = g.ticks + 1
+    if addrOf(safeWorld()) ~= g.worldAddr or hudAddr() ~= g.hudAddr then
+        S.escGuard = nil
+        return true
+    end
+    local p = g.presenter
+    if not (valid(p) and addrOf(p) == g.presenterAddr) then S.escGuard = nil; return true end
+    if p.bIsOpened == true then
+        local vm = p.BaseViewModel
+        if valid(vm) then
+            vm:GoBack()
+            S.escGuard = nil
+            log("pause nativo fechado (Esc do " .. tostring(g.reason) .. ", "
+                .. tostring(g.ticks * ESC_GUARD.POLL_MS) .. " ms)")
+            return true
+        end
+    end
+    if g.ticks * ESC_GUARD.POLL_MS >= ESC_GUARD.WINDOW_MS then S.escGuard = nil; return true end
+    return false
+end
+
+local function armEscGuard(reason)
+    local waddr = addrOf(safeWorld())
+    local haddr = hudAddr()
+    if not (waddr and haddr) then return false end
+    local p = pausePresenter(waddr, haddr)
+    if not p then log("guarda do Esc sem presenter do pause"); return false end
+    local g = { reason = reason or "?", ticks = 0, worldAddr = waddr, hudAddr = haddr,
+                presenter = p, presenterAddr = addrOf(p) }
+    S.escGuard = g -- substitui um guarda anterior (o loop dele para sozinho)
+    local handle
+    handle = LoopInGameThreadWithDelay(ESC_GUARD.POLL_MS, function()
+        local ok, done = pcall(escGuardPoll, g)
+        if not ok then
+            log("ERRO no guarda do Esc: " .. tostring(done))
+            if S.escGuard == g then S.escGuard = nil end
+            done = true
+        end
+        if done and handle then pcall(CancelDelayedAction, handle) end
+        return done == true
+    end)
+    return true
+end
+
 local function confirmKey(name)
     local c = S.confirm
     if not c then return end
@@ -2171,7 +2300,785 @@ local function confirmKey(name)
         closeConfirm(c.sel == 1, "enter")
     elseif name == "esc" then
         closeConfirm(false, "esc")
+        armEscGuard("confirmação")
     end
+end
+
+---------------------------------------------------------------------------
+-- CarSelector: tela cheia no estilo da garagem nativa (ui-ref-native-garage-cars-list.png).
+--   Título amarelo no alto à esquerda + fio até o saldo (losango + valor) à direita; abas entre
+--   as teclas A/D; lista "CARROS n/m" com divisor, item focado amarelo e sublinhado, barra de
+--   rolagem fina e a última linha em degradê; coluna direita com marca, linhas rótulo/valor,
+--   divisor e barras de 5 segmentos (cheio branco, marcador amarelo); fio no rodapé e dicas de
+--   tecla à direita (caixinha branca + rótulo em MAIÚSCULO).
+-- Dados (spec) são só tabelas Lua; o componente nunca guarda UObject do chamador. A câmera é um
+-- CameraActor nosso apontado para spec/SetSubject ({X,Y,Z,Yaw}); C alterna ângulos, V esconde a
+-- UI (visão livre). Entrada do jogo bloqueada (move/olhar + DisableInput no pawn) enquanto aberto.
+---------------------------------------------------------------------------
+local CSC = CONFIG.CAR_SELECTOR
+local csClose -- forward
+
+local function csAtan2(y, x)
+    if math.atan2 then return math.atan2(y, x) end
+    return math.atan(y, x)
+end
+
+local function csLookRotation(from, to)
+    local dx, dy, dz = to.X - from.X, to.Y - from.Y, to.Z - from.Z
+    local flat = math.sqrt(dx * dx + dy * dy)
+    return { Pitch = math.deg(csAtan2(dz, flat)), Yaw = math.deg(csAtan2(dy, dx)), Roll = 0 }
+end
+
+-- Cor da paleta com outro alfa (cópia; a paleta não muda).
+local function csAlpha(key, a)
+    local c = CONFIG.COLORS[key] or CONFIG.COLORS.pureBlack
+    return { R = c.R, G = c.G, B = c.B, A = a }
+end
+
+local function csVis(widget, on, hidden)
+    if not valid(widget) then return end
+    pcall(function() widget:SetVisibility(on and 3 or (hidden and 2 or 1)) end)
+end
+
+local function csColor(box, key)
+    if valid(box) then pcall(function() box:SetContentColorAndOpacity(CONFIG.COLORS[key] or CONFIG.COLORS.white) end) end
+end
+
+-- Slot de canvas com âncora num canto. right = âncora à direita (x medido numa tela de 1920).
+local function csSlot(canvas, child, x, y, ax, ay, w, h, right)
+    local slot = canvas:AddChildToCanvas(child)
+    if not valid(slot) then return nil end
+    local anchorX = right and 1 or 0
+    pcall(function() slot:SetAnchors({ Minimum = { X = anchorX, Y = 0 }, Maximum = { X = anchorX, Y = 0 } }) end)
+    pcall(function() slot:SetAlignment({ X = ax or 0, Y = ay or 0 }) end)
+    if w and h then
+        pcall(function() slot:SetAutoSize(false) end)
+        pcall(function() slot:SetSize({ X = w, Y = h }) end)
+    else
+        pcall(function() slot:SetAutoSize(true) end)
+    end
+    pcall(function() slot:SetPosition({ X = right and (x - 1920) or x, Y = y }) end)
+    return slot
+end
+
+local function csFill(canvas, child)
+    local slot = canvas:AddChildToCanvas(child)
+    if valid(slot) then
+        pcall(function()
+            slot:SetAnchors({ Minimum = { X = 0, Y = 0 }, Maximum = { X = 1, Y = 1 } })
+            slot:SetOffsets({ Left = 0, Top = 0, Right = 0, Bottom = 0 })
+        end)
+    end
+    return slot
+end
+
+-- Fio horizontal de 1px esticado entre margens (acompanha a largura da tela).
+local function csHLine(C, tree, canvas, left, right, y, key)
+    local b = construct(C.border, tree, "Border")
+    b:SetBrushColor(CONFIG.COLORS[key or "white25"])
+    local slot = canvas:AddChildToCanvas(b)
+    if valid(slot) then
+        pcall(function()
+            slot:SetAnchors({ Minimum = { X = 0, Y = 0 }, Maximum = { X = 1, Y = 0 } })
+            slot:SetOffsets({ Left = left, Top = y, Right = right, Bottom = 1 })
+        end)
+    end
+    return b
+end
+
+local function csRect(C, tree, canvas, key, x, y, w, h, right)
+    local b = construct(C.border, tree, "Border")
+    b:SetBrushColor(CONFIG.COLORS[key] or CONFIG.COLORS.transparent)
+    return b, csSlot(canvas, b, x, y, 0, 0, w, h, right)
+end
+
+local function csText(C, tree, canvas, kind, key, x, y, ax, ay, right)
+    local tb, box = textInBox(C, tree, kind, key)
+    return { tb = tb, box = box, slot = csSlot(canvas, box, x, y, ax, ay, nil, nil, right) }
+end
+
+-- Texto + sublinhado de 2px (largura do texto: a VerticalBox tem o tamanho do filho maior).
+local function csUnderlined(C, tree, kind, key)
+    local vb = construct(C.vbox, tree, "VerticalBox")
+    local tb, box = textInBox(C, tree, kind, key)
+    vb:AddChildToVerticalBox(box)
+    local ul = construct(C.border, tree, "Border")
+    ul:SetBrushColor(CONFIG.COLORS.yellow)
+    local us = construct(C.size, tree, "SizeBox")
+    us:SetHeightOverride(2)
+    us:SetContent(ul)
+    local s = vb:AddChildToVerticalBox(us)
+    if valid(s) then pcall(function() s:SetPadding({ Left = 0, Top = 4, Right = 0, Bottom = 0 }) end) end
+    csVis(us, false, true)
+    return { root = vb, tb = tb, box = box, line = us }
+end
+
+-- Tecla como no rodapé nativo: caixinha branca com a letra escura.
+local function csKeycap(C, tree, text)
+    local cap = construct(C.border, tree, "Border")
+    cap:SetBrushColor(CONFIG.COLORS.white)
+    cap:SetPadding({ Left = 7, Top = 0, Right = 7, Bottom = 0 })
+    pcall(function() cap:SetHorizontalAlignment(2) end)
+    pcall(function() cap:SetVerticalAlignment(2) end)
+    local tb, box = textInBox(C, tree, "keycap", "pureBlack")
+    tb:SetJustification(1)
+    setText(tb, text)
+    cap:SetContent(box)
+    local sz = construct(C.size, tree, "SizeBox")
+    pcall(function() sz:SetMinDesiredWidth(CSC.KEYCAP) end)
+    sz:SetHeightOverride(CSC.KEYCAP)
+    sz:SetContent(cap)
+    return sz, tb
+end
+
+-- Losango (quadrado girado 45°) para o saldo e o marcador das barras.
+local function csDiamond(C, tree, key, size)
+    local b = construct(C.border, tree, "Border")
+    b:SetBrushColor(CONFIG.COLORS[key or "white"])
+    local sz = construct(C.size, tree, "SizeBox")
+    sz:SetWidthOverride(size)
+    sz:SetHeightOverride(size)
+    sz:SetContent(b)
+    pcall(function() sz:SetRenderTransformAngle(45) end)
+    return sz
+end
+
+local function csHAdd(hbox, child, padL, padR, fill)
+    local s = hbox:AddChildToHorizontalBox(child)
+    if valid(s) then
+        pcall(function() s:SetPadding({ Left = padL or 0, Top = 0, Right = padR or 0, Bottom = 0 }) end)
+        pcall(function() s:SetVerticalAlignment(2) end)
+        if fill then pcall(function() s:SetSize({ Value = 1, SizeRule = 1 }) end) end
+    end
+    return s
+end
+
+local function csVAdd(vbox, child, padT, padB)
+    local s = vbox:AddChildToVerticalBox(child)
+    if valid(s) then pcall(function() s:SetPadding({ Left = 0, Top = padT or 0, Right = 0, Bottom = padB or 0 }) end) end
+    return s
+end
+
+local function csBuild()
+    local C = umg()
+    if not C then error("classes UMG ausentes") end
+    local w, tree, root, waddr = newRoot(C, CSC.Z)
+    local u = { widget = w, worldAddr = waddr }
+
+    u.bg = construct(C.border, tree, "Border")
+    csFill(root, u.bg)
+    -- Centro sem carro: nome grande (variante "sem prévia"). Fica atrás das colunas.
+    u.name = csText(C, tree, root, "display", "white", 960, 500, 0.5, 0.5)
+    u.nameSub = csText(C, tree, root, "body", "greyLight", 960, 562, 0.5, 0.5)
+
+    u.main = construct(C.canvas, tree, "CanvasPanel")
+    csFill(root, u.main)
+    local m = u.main
+    -- Degradê lateral: N faixas ancoradas na borda, cada uma mais estreita; o alfa acumulado
+    -- cresce para a borda (1 - (1-a)^k) sem corte duro no meio da tela.
+    local steps = CSC.SHADE_STEPS
+    local a = 1 - (1 - CSC.SHADE_EDGE_A) ^ (1 / steps)
+    for k = 1, steps do
+        local wk = math.floor(CSC.SHADE_W * k / steps)
+        for _, right in ipairs({ false, true }) do
+            local b = construct(C.border, tree, "Border")
+            b:SetBrushColor(csAlpha(CSC.COLUMN, a))
+            csSlot(m, b, right and (1920 - wk) or 0, 0, 0, 0, wk, 1080, right)
+        end
+    end
+
+    -- Cabeçalho
+    u.title = csText(C, tree, m, "screenTitle", "yellow", CSC.X_LEFT, CSC.Y_TITLE, 0, 0.5)
+    csHLine(C, tree, m, CSC.TITLE_LINE_LEFT, CSC.TITLE_LINE_RIGHT, CSC.Y_TITLE, "white25")
+    local bal = construct(C.hbox, tree, "HorizontalBox")
+    csHAdd(bal, csDiamond(C, tree, "white", 13), 0, 16)
+    local balTb, balBox = textInBox(C, tree, "body", "white")
+    csHAdd(bal, balBox)
+    csSlot(m, bal, CSC.X_RIGHT, CSC.Y_TITLE, 1, 0.5, nil, nil, true)
+    u.balRow, u.bal = bal, balTb
+
+    -- Abas: [A] aba aba ... [D]
+    local tabs = construct(C.hbox, tree, "HorizontalBox")
+    u.keyA = csKeycap(C, tree, "A")
+    csHAdd(tabs, u.keyA, 10, 10)
+    u.tabs = {}
+    for i = 1, CSC.MAX_TABS do
+        local t = csUnderlined(C, tree, "body", "white")
+        csHAdd(tabs, t.root, CSC.TAB_PAD, CSC.TAB_PAD)
+        u.tabs[i] = t
+    end
+    u.keyD = csKeycap(C, tree, "D")
+    csHAdd(tabs, u.keyD, 10, 0)
+    csSlot(m, tabs, CSC.X_LEFT, CSC.Y_TABS, 0, 0.5)
+
+    -- Lista
+    u.listTitle = csText(C, tree, m, "body", "white", CSC.X_LEFT, CSC.Y_LIST_HEAD, 0, 0.5)
+    u.listCount = csText(C, tree, m, "body", "white", CSC.LIST_RIGHT, CSC.Y_LIST_HEAD, 1, 0.5)
+    csRect(C, tree, m, "white25", CSC.X_LEFT, CSC.Y_LIST_LINE, CSC.LIST_RIGHT - CSC.X_LEFT, 1)
+    u.rows = {}
+    for r = 1, CSC.VISIBLE do
+        local y = CSC.Y_ITEMS_TOP + (r - 1) * CSC.ROW_STEP
+        local row = csUnderlined(C, tree, "item", "white")
+        csSlot(m, row.root, CSC.ITEM_X, y, 0, 0)
+        row.badge = csText(C, tree, m, "option", "greyLight", CSC.LIST_RIGHT, y + 15, 1, 0.5)
+        u.rows[r] = row
+    end
+    u.track = csRect(C, tree, m, "white25", CSC.SCROLL_X, CSC.SCROLL_TOP, 2, CSC.SCROLL_H)
+    u.thumb, u.thumbSlot = csRect(C, tree, m, "greyLight", CSC.SCROLL_X - 3, CSC.SCROLL_TOP, 8, CSC.SCROLL_MIN)
+
+    -- Coluna direita
+    u.brand = csText(C, tree, m, "brand", "white", CSC.BRAND_X, CSC.Y_BRAND, 0.5, 0.5, true)
+    local col = construct(C.vbox, tree, "VerticalBox")
+    local colSize = construct(C.size, tree, "SizeBox")
+    colSize:SetWidthOverride(CSC.STATS_W)
+    colSize:SetContent(col)
+    csSlot(m, colSize, CSC.STATS_X, CSC.Y_STATS, 0, 0, nil, nil, true)
+    u.stats = {}
+    for i = 1, CSC.MAX_ROWS do
+        local h = construct(C.hbox, tree, "HorizontalBox")
+        local lt, lb = textInBox(C, tree, "body", "white")
+        local vt, vbx = textInBox(C, tree, "body", "white")
+        vt:SetJustification(2)
+        csHAdd(h, lb, 0, 12, true)
+        csHAdd(h, vbx)
+        local hs = construct(C.size, tree, "SizeBox")
+        hs:SetHeightOverride(CSC.STAT_ROW_H)
+        hs:SetContent(h)
+        csVAdd(col, hs)
+        u.stats[i] = { root = hs, label = lt, value = vt }
+    end
+    local divB = construct(C.border, tree, "Border")
+    divB:SetBrushColor(CONFIG.COLORS.white25)
+    local div = construct(C.size, tree, "SizeBox")
+    div:SetHeightOverride(1)
+    div:SetContent(divB)
+    csVAdd(col, div, 14, 28)
+    u.div = div
+    u.bars = {}
+    for i = 1, CSC.MAX_BARS do
+        local vb = construct(C.vbox, tree, "VerticalBox")
+        local lt, lb = textInBox(C, tree, "body", "white")
+        csVAdd(vb, lb, 0, 8)
+        -- Linha do marcador: espaçador de largura variável + losango amarelo.
+        local mrow = construct(C.hbox, tree, "HorizontalBox")
+        local spacer = construct(C.size, tree, "SizeBox")
+        spacer:SetWidthOverride(0)
+        spacer:SetHeightOverride(CSC.MARKER)
+        csHAdd(mrow, spacer)
+        local marker = csDiamond(C, tree, "yellow", CSC.MARKER - 2)
+        csHAdd(mrow, marker)
+        csVAdd(vb, mrow, 0, 3)
+        local srow = construct(C.hbox, tree, "HorizontalBox")
+        local segs = {}
+        for k = 1, CSC.SEGMENTS do
+            local outer = construct(C.border, tree, "Border")
+            outer:SetPadding({ Left = 1, Top = 1, Right = 1, Bottom = 1 })
+            local inner = construct(C.border, tree, "Border")
+            outer:SetContent(inner)
+            local sz = construct(C.size, tree, "SizeBox")
+            sz:SetWidthOverride(CSC.SEG_W)
+            sz:SetHeightOverride(CSC.SEG_H)
+            sz:SetContent(outer)
+            csHAdd(srow, sz, 0, k < CSC.SEGMENTS and CSC.SEG_GAP or 0)
+            segs[k] = { outer = outer, inner = inner }
+        end
+        csVAdd(vb, srow, 0, 0)
+        csVAdd(col, vb, 0, 22)
+        u.bars[i] = { root = vb, label = lt, spacer = spacer, marker = marker, segs = segs }
+    end
+
+    csHLine(C, tree, m, CSC.X_LEFT, 1920 - CSC.X_RIGHT, CSC.Y_FOOTER_LINE, "white25")
+
+    -- Rodapé (fora do canvas principal: continua na visão livre) e mensagem à esquerda.
+    u.message = csText(C, tree, root, "body", "greyLight", CSC.X_LEFT, CSC.Y_FOOTER, 0, 0.5)
+    local foot = construct(C.hbox, tree, "HorizontalBox")
+    u.actions = {}
+    for k = 1, CSC.MAX_ACTIONS do
+        local h = construct(C.hbox, tree, "HorizontalBox")
+        local cap, capTb = csKeycap(C, tree, "")
+        csHAdd(h, cap)
+        local lt, lb = textInBox(C, tree, "body", "white")
+        csHAdd(h, lb, 12, 0)
+        csHAdd(foot, h, k > 1 and CSC.ACTION_GAP or 0, 0)
+        u.actions[k] = { root = h, key = capTb, label = lt, box = lb }
+    end
+    csSlot(root, foot, CSC.X_RIGHT, CSC.Y_FOOTER, 1, 0.5, nil, nil, true)
+    return u
+end
+
+local function csTab(cs) return cs.spec.tabs[cs.tab] or {} end
+local function csItems(cs) local t = csTab(cs); return type(t.items) == "table" and t.items or {} end
+
+local function csClampSel(cs)
+    local n = #csItems(cs)
+    local s = tonumber(cs.sel[cs.tab]) or 1
+    s = math.max(1, math.min(s, math.max(n, 1)))
+    cs.sel[cs.tab] = s
+    local first = cs.first[cs.tab] or 1
+    if s < first then first = s end
+    if n > CSC.VISIBLE and s > first + CSC.VISIBLE - 2 then first = s - (CSC.VISIBLE - 2) end
+    first = math.max(1, math.min(first, math.max(1, n - CSC.VISIBLE + 1)))
+    cs.first[cs.tab] = first
+    return s, first, n
+end
+
+local function csDefaultFullActions(cs)
+    local out = {}
+    for _, a in ipairs(cs.spec.actions or {}) do
+        if a.id == "camera" then out[#out + 1] = a end
+        if a.id == "view" then out[#out + 1] = { id = "view", key = a.key or "V", label = CSC.BACK_TEXT } end
+    end
+    return out
+end
+
+local function csRender()
+    local cs = S.cs
+    if not cs then return end
+    local u, spec = cs.ui, cs.spec
+    csVis(u.main, not cs.full)
+    local solid = spec.background == "solid"
+    pcall(function() u.bg:SetBrushColor(CONFIG.COLORS[solid and "pureBlack" or (cs.full and "transparent" or CSC.VEIL)]) end)
+    setText(u.title.tb, string.upper(tostring(spec.title or "")))
+    if spec.balance ~= nil then
+        setText(u.bal, tostring(spec.balance)); csVis(u.balRow, true)
+    else
+        csVis(u.balRow, false)
+    end
+
+    local tabs = spec.tabs or {}
+    for i = 1, CSC.MAX_TABS do
+        local t, w = tabs[i], u.tabs[i]
+        if t then
+            setText(w.tb, string.upper(tostring(t.label or "")))
+            csColor(w.box, i == cs.tab and "yellow" or "white")
+            csVis(w.line, i == cs.tab, true)
+            csVis(w.root, true)
+        else
+            csVis(w.root, false)
+        end
+    end
+    csVis(u.keyA, #tabs > 1)
+    csVis(u.keyD, #tabs > 1)
+
+    local tab = csTab(cs)
+    local items = csItems(cs)
+    local sel, first, n = csClampSel(cs)
+    setText(u.listTitle.tb, string.upper(tostring(tab.listTitle or tab.label or "")))
+    setText(u.listCount.tb, tostring(tab.count or n))
+    for r = 1, CSC.VISIBLE do
+        local row, idx = u.rows[r], first + r - 1
+        local it = items[idx]
+        if it then
+            local focused = idx == sel
+            local title = tostring(it.title or "")
+            local max = it.badge and CSC.TITLE_MAX_BADGE or CSC.TITLE_MAX
+            if #title > max then
+                -- corta sem partir um caractere UTF-8 (bytes de continuação 0x80..0xBF)
+                local cut = max - 3
+                while cut > 1 do
+                    local b = title:byte(cut + 1)
+                    if not b or b < 128 or b >= 192 then break end
+                    cut = cut - 1
+                end
+                title = title:sub(1, cut):gsub("%s+$", "") .. "..."
+            end
+            setText(row.tb, title)
+            csColor(row.box, focused and "yellow" or (it.enabled == false and "greyMedium" or "white"))
+            csVis(row.line, focused, true)
+            setText(row.badge.tb, it.badge and string.upper(tostring(it.badge)) or "")
+            csColor(row.badge.box, it.badgeColor or "greyLight")
+            local fade = (r == CSC.VISIBLE and idx < n) and CSC.FADE_OPACITY or 1
+            pcall(function() row.root:SetRenderOpacity(fade) end)
+            pcall(function() row.badge.box:SetRenderOpacity(fade) end)
+            csVis(row.root, true); csVis(row.badge.box, true)
+        elseif r == 1 and n == 0 then
+            setText(row.tb, tostring(tab.emptyText or ""))
+            csColor(row.box, "greyMedium")
+            csVis(row.line, false, true)
+            pcall(function() row.root:SetRenderOpacity(1) end)
+            csVis(row.root, true); csVis(row.badge.box, false)
+        else
+            csVis(row.root, false); csVis(row.badge.box, false)
+        end
+    end
+    if n > CSC.VISIBLE then
+        local h = math.max(CSC.SCROLL_MIN, math.floor(CSC.SCROLL_H * CSC.VISIBLE / n))
+        local y = CSC.SCROLL_TOP + math.floor((CSC.SCROLL_H - h) * (first - 1) / (n - CSC.VISIBLE))
+        pcall(function() u.thumbSlot:SetPosition({ X = CSC.SCROLL_X - 3, Y = y }) end)
+        pcall(function() u.thumbSlot:SetSize({ X = 8, Y = h }) end)
+        csVis(u.thumb, true); csVis(u.track, true)
+    else
+        csVis(u.thumb, false); csVis(u.track, false)
+    end
+
+    local it = items[sel]
+    local d = (it and type(it.detail) == "table") and it.detail or {}
+    setText(u.brand.tb, d.brand and string.upper(tostring(d.brand)) or "")
+    local rows, bars = d.rows or {}, d.bars or {}
+    for i = 1, CSC.MAX_ROWS do
+        local w, r = u.stats[i], rows[i]
+        if r then
+            setText(w.label, string.upper(tostring(r.label or "")))
+            setText(w.value, tostring(r.value or ""))
+            csVis(w.root, true)
+        else
+            csVis(w.root, false)
+        end
+    end
+    csVis(u.div, #rows > 0 and #bars > 0)
+    for i = 1, CSC.MAX_BARS do
+        local w, b = u.bars[i], bars[i]
+        if b then
+            setText(w.label, string.upper(tostring(b.label or "")))
+            local v = math.max(0, math.min(1, tonumber(b.value) or 0))
+            local filled = math.floor(v * CSC.SEGMENTS + 0.5)
+            for k, seg in ipairs(w.segs) do
+                local on = k <= filled
+                pcall(function() seg.outer:SetBrushColor(CONFIG.COLORS[on and "white" or "grey"]) end)
+                pcall(function() seg.inner:SetBrushColor(on and CONFIG.COLORS.white or csAlpha(CSC.COLUMN, CSC.SEG_EMPTY_A)) end)
+            end
+            local mk = b.marker ~= nil and math.max(0, math.min(1, tonumber(b.marker) or 0)) or (filled / CSC.SEGMENTS)
+            local mx = math.floor(mk * CSC.SEGMENTS * (CSC.SEG_W + CSC.SEG_GAP) - CSC.SEG_GAP / 2 - CSC.MARKER / 2)
+            pcall(function() w.spacer:SetWidthOverride(math.max(0, mx)) end)
+            csVis(w.marker, mk > 0, true)
+            csVis(w.root, true)
+        else
+            csVis(w.root, false)
+        end
+    end
+
+    -- Centro: só na variante sem carro (fundo sólido).
+    local showName = solid and not cs.full and it ~= nil
+    setText(u.name.tb, showName and tostring(it.title or "") or "")
+    setText(u.nameSub.tb, showName and tostring(it.subtitle or "") or "")
+
+    local acts = cs.full and (spec.fullViewActions or csDefaultFullActions(cs)) or (spec.actions or {})
+    for k = 1, CSC.MAX_ACTIONS do
+        local w, a = u.actions[k], acts[k]
+        if a then
+            local label = a.label
+            local enabled = true
+            if a.id == "primary" then
+                label = (it and it.primaryLabel) or label
+                enabled = it ~= nil and it.enabled ~= false
+            end
+            setText(w.key, tostring(a.key or ""))
+            setText(w.label, string.upper(tostring(label or "")))
+            csColor(w.box, enabled and "white" or "grey")
+            csVis(w.root, true)
+        else
+            csVis(w.root, false)
+        end
+    end
+    setText(u.message.tb, tostring(spec.message or ""))
+end
+
+local function csCall(cs, name, ...)
+    local fn = cs.spec[name]
+    if type(fn) ~= "function" then return nil end
+    local ok, r = pcall(fn, ...)
+    if not ok then log("ERRO no callback " .. name .. " do seletor: " .. tostring(r)) end
+    return r
+end
+
+-- Avisa o chamador do item focado (uma vez por mudança de aba/item).
+local function csFocus(cs)
+    local tab = csTab(cs)
+    local idx = cs.sel[cs.tab] or 1
+    local it = csItems(cs)[idx]
+    local key = tostring(tab.id or cs.tab) .. "|" .. tostring(it and (it.id or idx) or "-")
+    if key == cs.focusKey then return end
+    cs.focusKey = key
+    csCall(cs, "onFocus", it, idx, tab.id)
+end
+
+---------------------------------------------------------------------------
+-- Câmera do CarSelector (CameraActor nosso; mesmo caminho do bodyshop, provado em 27/11)
+---------------------------------------------------------------------------
+local function csCamAlive(cam)
+    return type(cam) == "table" and valid(cam.obj) and addrOf(cam.obj) == cam.addr
+end
+
+local function csCameraApply(cs, blend)
+    local sub = cs.subject
+    if not sub then return false end
+    local preset = CSC.CAMERAS[cs.camIdx] or CSC.CAMERAS[1]
+    local yaw = math.rad((tonumber(sub.Yaw) or 0) + preset.yaw)
+    local center = { X = sub.X, Y = sub.Y, Z = sub.Z + CSC.LOOK_Z }
+    local l = { X = center.X + math.cos(yaw) * preset.dist, Y = center.Y + math.sin(yaw) * preset.dist,
+                Z = center.Z + preset.height }
+    local rot = csLookRotation(l, center)
+    local cam = cs.cam
+    if not csCamAlive(cam) then
+        local w, cls = safeWorld(), class("/Script/Engine.CameraActor")
+        if not (w and valid(cls)) then return false end
+        local ok, obj = pcall(function() return w:SpawnActor(cls, l, rot) end)
+        if not (ok and valid(obj)) then log("seletor: câmera não criada"); return false end
+        cam = { obj = obj, addr = addrOf(obj) }
+        cs.cam = cam
+        blend = CSC.CAMERA_BLEND_S
+    else
+        pcall(function() cam.obj:K2_SetActorLocation(l, false, {}, true) end)
+        pcall(function() cam.obj:K2_SetActorRotation(rot, true) end)
+    end
+    pcall(function() cam.obj.CameraComponent:SetFieldOfView(preset.fov or 50) end)
+    local pc = getPC()
+    if pc then
+        local okV = pcall(function() pc:SetViewTargetWithBlend(cam.obj, blend or 0, 4, 0.5, false) end)
+        if not okV then log("seletor: view target recusado") end
+    end
+    cs.viewMiss = 0
+    return true
+end
+
+-- Devolve a câmera ao jogador e destrói a nossa depois do blend (o camera manager ainda pode
+-- estar usando o ator). Só toca em objetos do mesmo mundo, conferidos por endereço.
+local function csCameraStop(cs)
+    local cam = cs.cam
+    cs.cam = nil
+    if type(cam) ~= "table" then return end
+    local pc, pawn = getPC(), UEHelpers.GetPlayer()
+    local function onCam(p)
+        local t = nil
+        pcall(function() t = p:GetViewTarget() end)
+        return t == nil or not valid(t) or addrOf(t) == cam.addr
+    end
+    if pc and valid(pawn) and onCam(pc) then
+        pcall(function() pc:SetViewTargetWithBlend(pawn, CSC.CAMERA_BLEND_S, 4, 0.5, false) end)
+    end
+    local waddr, tries = cs.worldAddr, 0
+    local function destroyLater()
+        tries = tries + 1
+        if addrOf(safeWorld()) ~= waddr then return end
+        if not csCamAlive(cam) then return end
+        local pc2, pawn2 = getPC(), UEHelpers.GetPlayer()
+        if pc2 and valid(pawn2) and onCam(pc2) then
+            pcall(function() pc2:SetViewTargetWithBlend(pawn2, 0, 0, 0, false) end)
+            if tries <= 10 then ExecuteInGameThreadWithDelay(200, destroyLater); return end
+        end
+        pcall(function() cam.obj:K2_DestroyActor() end)
+    end
+    ExecuteInGameThreadWithDelay(math.floor((CSC.CAMERA_BLEND_S + 0.3) * 1000), destroyLater)
+end
+
+-- Entrada do jogo: move/olhar ignorados e o pawn sem input (F/C/V/A/D não chegam ao personagem).
+-- Só desfaz o que este seletor fez, no mesmo PlayerController/pawn.
+local function csBlockInput(cs, on)
+    local pc = getPC()
+    if on then
+        if not pc then return end
+        cs.pcAddr = addrOf(pc)
+        local okM, im = pcall(function() return pc:IsMoveInputIgnored() end)
+        if okM and im == false and pcall(function() pc:SetIgnoreMoveInput(true) end) then cs.ownMove = true end
+        local okL, il = pcall(function() return pc:IsLookInputIgnored() end)
+        if okL and il == false and pcall(function() pc:SetIgnoreLookInput(true) end) then cs.ownLook = true end
+        local pawn = UEHelpers.GetPlayer()
+        if valid(pawn) then
+            if pcall(function() pawn:DisableInput(pc) end) then cs.inputPawn = addrOf(pawn) end
+            if cs.spec.hidePlayer and pcall(function() pawn:SetActorHiddenInGame(true) end) then cs.hiddenPawn = addrOf(pawn) end
+        end
+        -- HUD nativo (vida, arma, prompts de interação do jogo): a tela nativa da garagem o
+        -- esconde. AHUD.bShowHUD = false some com tudo (verificado ao vivo em 28/11).
+        if cs.spec.hideHud ~= false then
+            local okH, hud = pcall(function() return pc:GetHUD() end)
+            if okH and valid(hud) then
+                local okS, shown = pcall(function() return hud.bShowHUD end)
+                if okS and shown == true and pcall(function() hud.bShowHUD = false end) then cs.hudAddr = addrOf(hud) end
+            end
+        end
+        hideAllPrompts()
+        return
+    end
+    if not (pc and addrOf(pc) == cs.pcAddr) then return end
+    if cs.ownMove then pcall(function() pc:SetIgnoreMoveInput(false) end) end
+    if cs.ownLook then pcall(function() pc:SetIgnoreLookInput(false) end) end
+    local pawn = UEHelpers.GetPlayer()
+    if valid(pawn) then
+        local pa = addrOf(pawn)
+        if cs.inputPawn == pa then pcall(function() pawn:EnableInput(pc) end) end
+        if cs.hiddenPawn == pa then pcall(function() pawn:SetActorHiddenInGame(false) end) end
+    end
+    if cs.hudAddr then
+        local okH, hud = pcall(function() return pc:GetHUD() end)
+        if okH and valid(hud) and addrOf(hud) == cs.hudAddr then pcall(function() hud.bShowHUD = true end) end
+    end
+    cs.ownMove, cs.ownLook, cs.inputPawn, cs.hiddenPawn, cs.hudAddr = false, false, nil, nil, nil
+    pcall(renderPrompts) -- prompts dos outros mods voltam
+end
+
+local function csSetPause(cs, on)
+    local w, gs = safeWorld(), UEHelpers.GetGameplayStatics()
+    if not (w and valid(gs)) then return end
+    if on then
+        if not gamePaused() and pcall(function() gs:SetGamePaused(w, true) end) then cs.ownPause = true end
+    elseif cs.ownPause then
+        pcall(function() gs:SetGamePaused(w, false) end)
+        cs.ownPause = false
+    end
+end
+
+csClose = function(reason, worldGone)
+    local cs = S.cs
+    if not cs then return false end
+    S.cs = nil
+    if cs.loop then pcall(CancelDelayedAction, cs.loop) end
+    if not worldGone then
+        destroyWidget(cs.ui)
+        pcall(csCameraStop, cs)
+        pcall(csBlockInput, cs, false)
+        pcall(csSetPause, cs, false)
+    end
+    log("seletor fechado (" .. tostring(reason) .. ")")
+    csCall(cs, "onClose", reason)
+    return true
+end
+
+local function csWatch(cs)
+    if S.cs ~= cs then return true end
+    local w = safeWorld()
+    if not w or addrOf(w) ~= cs.worldAddr then csClose("mundo trocou", true); return true end
+    if menuOpen() then csClose("menu F12"); return true end
+    if not valid(UEHelpers.GetPlayer()) then csClose("sem jogador"); return true end
+    -- O jogo pode trocar o view target; reafirma por um tempo e depois desiste da câmera.
+    local cam = cs.cam
+    if csCamAlive(cam) and not cs.camGaveUp then
+        local pc = getPC()
+        local t = nil
+        if pc then pcall(function() t = pc:GetViewTarget() end) end
+        if pc and not (valid(t) and addrOf(t) == cam.addr) then
+            cs.viewMiss = (cs.viewMiss or 0) + 1
+            if cs.viewMiss <= CSC.VIEW_MISS_MAX then
+                pcall(function() pc:SetViewTargetWithBlend(cam.obj, 0.2, 2, 0.5, false) end)
+            else
+                cs.camGaveUp = true
+                log("seletor: o jogo não aceitou a câmera; seguindo sem ela")
+            end
+        end
+    end
+    return false
+end
+
+local function csStartWatch(cs)
+    local handle
+    handle = LoopInGameThreadWithDelay(CSC.WATCH_MS, function()
+        local ok, done = pcall(csWatch, cs)
+        if not ok then log("ERRO no vigia do seletor: " .. tostring(done)); done = S.cs ~= cs end
+        if done and handle then pcall(CancelDelayedAction, handle) end
+        return done == true
+    end)
+    cs.loop = handle
+end
+
+--- Abre o seletor de carros em tela cheia.
+--- spec = { title, balance?, background = "veil"|"solid", pause?, hidePlayer?,
+---   tabs = { { id, label, listTitle?, count?, emptyText?, items = { { id, title, subtitle?, badge?,
+---     badgeColor?, enabled?, primaryLabel?, detail = { brand?, rows = {{label,value}},
+---     bars = {{label, value 0..1, marker?}} } } } } },
+---   tab?, selected?, actions = { { id = "primary"|"camera"|"view"|"exit"|<outro>, key, label } },
+---   fullViewActions?, message?, onFocus(item, idx, tabId), onAction(id, item, idx, tabId),
+---   onTab(tabId, idx), onClose(reason) }
+---@return boolean, string|nil
+local function csOpen(spec)
+    if not CONFIG.Enabled then return false, "UI desativada" end
+    if type(spec) ~= "table" or type(spec.tabs) ~= "table" or #spec.tabs == 0 then return false, "spec sem abas" end
+    if menuOpen() then return false, "menu aberto" end
+    if S.confirm then closeConfirm(false, "seletor abriu") end
+    if S.cs then csClose("substituído") end
+    local ok, u = pcall(csBuild)
+    if not ok or type(u) ~= "table" then
+        log("seletor indisponível: " .. tostring(u))
+        return false, "widget indisponível"
+    end
+    local cs = { spec = spec, ui = u, worldAddr = u.worldAddr, tab = 1, sel = {}, first = {},
+                 full = false, camIdx = 1 }
+    cs.tab = math.max(1, math.min(tonumber(spec.tab) or 1, #spec.tabs))
+    cs.sel[cs.tab] = tonumber(spec.selected) or 1
+    S.cs = cs
+    csBlockInput(cs, true)
+    if spec.pause then csSetPause(cs, true) end
+    csRender()
+    pcall(function() u.widget:SetVisibility(3) end) -- HitTestInvisible: não rouba o mouse
+    csStartWatch(cs)
+    log("seletor aberto: " .. tostring(spec.title))
+    csFocus(cs)
+    return true
+end
+
+local function csUpdate(patch)
+    local cs = S.cs
+    if not cs or type(patch) ~= "table" then return false end
+    for k, v in pairs(patch) do
+        if k ~= "tab" and k ~= "selected" then cs.spec[k] = v end
+    end
+    if patch.tab then cs.tab = math.max(1, math.min(tonumber(patch.tab) or 1, #cs.spec.tabs)) end
+    if cs.tab > #cs.spec.tabs then cs.tab = 1 end
+    if patch.selected then cs.sel[cs.tab] = tonumber(patch.selected) or 1 end
+    csRender()
+    csFocus(cs)
+    return true
+end
+
+local function csSetSubject(sub)
+    local cs = S.cs
+    if not cs then return false end
+    if type(sub) == "table" and type(sub.X) == "number" then
+        local same = cs.subject and cs.subject.X == sub.X and cs.subject.Y == sub.Y and cs.subject.Z == sub.Z
+        cs.subject = { X = sub.X, Y = sub.Y, Z = sub.Z, Yaw = tonumber(sub.Yaw) or 0 }
+        if same and csCamAlive(cs.cam) then return true end
+        return csCameraApply(cs, 0.3)
+    end
+    cs.subject = nil
+    csCameraStop(cs)
+    return true
+end
+
+local function csKey(name)
+    local cs = S.cs
+    if not cs then return false end
+    if name == "esc" then
+        if cs.full then cs.full = false; csRender() else csClose("esc") end
+        armEscGuard("seletor")
+        return true
+    end
+    if name == "v" then
+        cs.full = not cs.full
+        csRender()
+        return true
+    end
+    if name == "c" then
+        cs.camIdx = (cs.camIdx % #CSC.CAMERAS) + 1
+        csCameraApply(cs, 0.5)
+        csCall(cs, "onAction", "camera", nil, nil, csTab(cs).id)
+        return true
+    end
+    if cs.full then return true end -- visão livre: só C, V e Esc
+    local items = csItems(cs)
+    if name == "up" or name == "down" then
+        local s = (cs.sel[cs.tab] or 1) + (name == "up" and -1 or 1)
+        cs.sel[cs.tab] = math.max(1, math.min(s, math.max(#items, 1)))
+        csRender()
+        csFocus(cs)
+    elseif name == "a" or name == "d" or name == "left" or name == "right" then
+        local n = #cs.spec.tabs
+        if n > 1 then
+            local back = name == "a" or name == "left"
+            cs.tab = ((cs.tab - 1 + (back and -1 or 1)) % n) + 1
+            csRender()
+            csCall(cs, "onTab", csTab(cs).id, cs.tab)
+            csFocus(cs)
+        end
+    elseif name == "f" or name == "enter" then
+        local idx = cs.sel[cs.tab] or 1
+        local it = items[idx]
+        if it and it.enabled ~= false then csCall(cs, "onAction", "primary", it, idx, csTab(cs).id) end
+    end
+    return true
+end
+
+-- Recarga por dofile: o seletor do código anterior é fechado (widget, câmera, entrada).
+if type(S.cs) == "table" then
+    local okR, errR = pcall(csClose, "recarga")
+    if not okR then log("seletor anterior não fechou limpo: " .. tostring(errR)); S.cs = nil end
 end
 
 ---------------------------------------------------------------------------
@@ -2179,7 +3086,11 @@ end
 -- handlers são no-op quando o seu widget não está aberto.
 ---------------------------------------------------------------------------
 _G.MAFIAUI_DISPATCH = {
-    key = function(name) try("tecla " .. name, confirmKey, name) end,
+    -- Confirmação por cima de tudo; depois o seletor de carros.
+    key = function(name)
+        if S.confirm then return try("tecla " .. name, confirmKey, name) end
+        if S.cs then return try("seletor " .. name, csKey, name) end
+    end,
 }
 
 if not rawget(_G, "MAFIAUI_keysRegistered") then
@@ -2196,6 +3107,27 @@ if not rawget(_G, "MAFIAUI_keysRegistered") then
     bind(Key.RIGHT_ARROW, "right")
     bind(Key.RETURN, "enter")
     bind(Key.ESCAPE, "esc")
+end
+-- Teclas do CarSelector (2026-11-28): flag própria para entrarem também numa recarga por dofile.
+-- Fora do seletor o despacho não faz nada com elas (o jogo continua recebendo A/D/F/C/V).
+if not rawget(_G, "MAFIAUI_keys2Registered") then
+    _G.MAFIAUI_keys2Registered = true
+    local function bind2(key, name)
+        if key == nil then return end
+        RegisterKeyBind(key, function()
+            ExecuteInGameThread(function()
+                local d = rawget(_G, "MAFIAUI_DISPATCH")
+                if type(d) == "table" and type(d.key) == "function" then d.key(name) end
+            end)
+        end)
+    end
+    bind2(Key.UP_ARROW, "up")
+    bind2(Key.DOWN_ARROW, "down")
+    bind2(Key.A, "a")
+    bind2(Key.D, "d")
+    bind2(Key.F, "f")
+    bind2(Key.C, "c")
+    bind2(Key.V, "v")
 end
 
 ---------------------------------------------------------------------------
@@ -2427,7 +3359,33 @@ _G.MafiaUI = {
     },
     CloseConfirm = function(reason) return try("CloseConfirm", closeConfirm, false, reason or "API") end,
     IsConfirmOpen = function() return S.confirm ~= nil end,
+    -- Chame logo depois de fechar um menu/painel de mod com Esc: fecha o pause nativo que o
+    -- mesmo Esc abre no jogo (janela curta). true = guarda armado.
+    GuardPauseAfterEsc = function(reason) return try("GuardPauseAfterEsc", armEscGuard, reason) == true end,
     Key = function(name) return try("Key", confirmKey, name) end,
+
+    -- Seletor de carros em tela cheia (garagem nativa). Ver csOpen para o formato do spec.
+    CarSelector = {
+        Open = function(spec) return try("CarSelector.Open", csOpen, spec) end,
+        Update = function(patch) return try("CarSelector.Update", csUpdate, patch) == true end,
+        Close = function(reason) return try("CarSelector.Close", csClose, reason or "API") == true end,
+        IsOpen = function() return S.cs ~= nil end,
+        Key = function(name) return try("CarSelector.Key", csKey, name) == true end,
+        SetSubject = function(sub) return try("CarSelector.SetSubject", csSetSubject, sub) == true end,
+        Selected = function()
+            local cs = S.cs
+            if not cs then return nil end
+            local idx = cs.sel[cs.tab] or 1
+            return csItems(cs)[idx], idx, csTab(cs).id
+        end,
+        Status = function()
+            local cs = S.cs
+            if not cs then return { open = false } end
+            return { open = true, tab = cs.tab, selected = cs.sel[cs.tab], full = cs.full, camera = cs.camIdx,
+                     hasCamera = csCamAlive(cs.cam), subject = cs.subject and true or false,
+                     items = #csItems(cs), title = cs.spec.title }
+        end,
+    },
 
     -- Para o menu F12: uma linha divisória nativa (1px branco 25%) e a cor de seleção.
     LineColor = function() return CONFIG.COLORS.white25 end,

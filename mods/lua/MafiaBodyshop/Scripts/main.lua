@@ -3807,6 +3807,12 @@ local function activateRow(row)
     requestCommit(row)
 end
 
+-- O Esc que o painel consome também chega ao jogo e abriria o pause nativo; o MafiaUI fecha
+-- esse pause numa janela curta (MafiaUI.GuardPauseAfterEsc).
+local function guardPauseAfterEsc(ui)
+    if ui and type(ui.GuardPauseAfterEsc) == "function" then pcall(ui.GuardPauseAfterEsc, "bodyshop") end
+end
+
 local function onKey(name)
     if name == "g" then
         if S.open then return close("G") end
@@ -3874,10 +3880,14 @@ local function onKey(name)
             S.inlineConfirm = nil
             S.status, S.statusErr = T("Compra cancelada.", "Purchase cancelled."), false
             render()
+            guardPauseAfterEsc(ui)
         end
         return
     end
-    if name == "esc" then return close("Esc") end
+    if name == "esc" then
+        close("Esc")
+        return guardPauseAfterEsc(ui)
+    end
     local rows = currentRows()
     local n = #rows
     if n == 0 then return end

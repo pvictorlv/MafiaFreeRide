@@ -906,7 +906,14 @@ local function onKey(name)
     end
     if not S.mode then return end
     if name == "esc" then
-        if CONFIG.CLOSE_ON_ESCAPE then closeAny("Esc") end
+        if CONFIG.CLOSE_ON_ESCAPE then
+            closeAny("Esc")
+            -- O mesmo Esc chega ao jogo e abriria o pause nativo; o MafiaUI fecha (guarda curto).
+            local ui = rawget(_G, "MafiaUI")
+            if type(ui) == "table" and type(ui.GuardPauseAfterEsc) == "function" then
+                pcall(ui.GuardPauseAfterEsc, "menu")
+            end
+        end
         return
     end
     if not uiAlive() then closeAny("mundo trocou"); return end

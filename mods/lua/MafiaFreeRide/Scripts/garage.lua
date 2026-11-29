@@ -102,6 +102,18 @@ local CONFIG = {
     NATIVE_SCAN_SEC = 2,
     NATIVE_ANCHOR_MAX = 5000,      -- cm: o BP_Garage_C achado precisa estar perto do anchor
 
+    -- Tela da garagem (MafiaUI.CarSelector, réplica da garagem nativa). false = painel antigo do F12.
+    SELECTOR = true,
+    -- Prévia: o carro guardado focado nasce no ponto de saída da garagem e a câmera do seletor
+    -- aponta para ele. O palco nativo (BP_Garage_C.StagePos, 25 m abaixo do chão) não tem piso
+    -- fora da tela nativa (visto ao vivo em 28/11): não serve.
+    PREVIEW = true,
+    PREVIEW_DEBOUNCE_MS = 350,     -- foco parado por isso antes de criar o carro
+    PREVIEW_TAG = "MafiaGaragePreview",
+    -- Garagem do Enzo: toque no E = nossa tela; segurar = tela nativa (só ela).
+    TAP_MAX_SEC = 0.45,
+    TAP_FALLBACK_MS = 2000,        -- sem evento de soltar a tecla: decide por aqui
+
     CAPACITY = 40,                 -- registros na garagem (guardados + na rua)
     CAPACITY_VALUES = { 12, 20, 40, 80 },
     AUTO_EXIT = true,              -- ao guardar dirigindo, a saída nativa tira o jogador do carro
@@ -130,12 +142,13 @@ local CONFIG = {
             promptRadius = 1000, storeRadius = 2500,
         },
         {
-            -- Villa Torrisi: o prédio BPP_PLA_SideBuildings_Garage_01_C (notes/bodyshop.md:457).
-            -- NÃO VERIFICADO: o ponto é o centro do prédio; nunca teleporte até lá (cai do chão).
+            -- Villa Torrisi: medido ao vivo (2026-11-28) com o jogador em frente à garagem. O usuário
+            -- quer o carro saindo onde ele estava: pos = spawn (Z = pés + folga; yaw = direção dele).
+            -- Nunca teleporte até lá antes de carregar (cai do chão).
             id = "torrisi", name = T("Garagem da Villa Torrisi", "Villa Torrisi Garage"),
-            enabled = true, verified = false,
-            pos = { X = 92766, Y = -96072, Z = 16221 },
-            spawn = nil,
+            enabled = true, verified = true,
+            pos = { X = 38101, Y = 41031, Z = 3161 },
+            spawn = { X = 38101, Y = 41031, Z = 3100, Yaw = 82 },
             promptRadius = 1800, storeRadius = 3000,
         },
         {
@@ -278,6 +291,7 @@ local P = {
     missionSubsystem = "/Script/H13MissionSystem.H13MissionSubsystem",
     dismountCdo = "/Script/Nero.Default__NeroVehicleDismountAsyncAction",
     hook = "/Script/H13InteractionSystem.H13InteractableComponent:OnInteractionInputStarted",
+    hookEnd = "/Script/H13InteractionSystem.H13InteractableComponent:OnInteractionInputEnded",
 }
 
 ---------------------------------------------------------------------------
@@ -729,6 +743,56 @@ function L.spawnCandidates(base, offsets)
         out[#out + 1] = { X = base.X + rx * off, Y = base.Y + ry * off, Z = base.Z, Yaw = num(base.Yaw, 0) }
     end
     return out
+end
+
+--- Toque (não segurar): soltou a tecla até maxSec depois de apertar.
+function L.isTap(pressAt, releaseAt, maxSec)
+    if type(pressAt) ~= "number" or type(releaseAt) ~= "number" then return false end
+    local d = releaseAt - pressAt
+    return d >= 0 and d <= (maxSec or 0.45)
+end
+
+--- Placa como texto: "1234" quando são dígitos, senão "a-b-c-d"; nil sem placa.
+function L.plateText(p)
+    p = L.normalizePlate(p)
+    if not p then return nil end
+    local l = { p.l1, p.l2, p.l3, p.l4 }
+    local digits = true
+    for _, v in ipairs(l) do if v < 0 or v > 9 then digits = false end end
+    if digits then return string.format("%d%d%d%d", l[1], l[2], l[3], l[4]) end
+    return string.format("%d-%d-%d-%d", l[1], l[2], l[3], l[4])
+end
+
+--- Ficha do carro para a coluna direita do seletor (só dados do registro, nada inventado):
+--- marca, linhas rótulo/valor e barras de estado (motor, lataria, tanque; 1 = cheio/intacto).
+---@param rec table registro (ou { model, modelClass, look, condition, status })
+---@param state string|nil "stored" | "street" | "lost"
+function L.recordDetail(rec, state)
+    if type(rec) ~= "table" then return { rows = {}, bars = {} } end
+    local look, c = type(rec.look) == "table" and rec.look or {}, type(rec.condition) == "table" and rec.condition or {}
+    local model = friendlyName((rec.modelClass and rec.modelClass ~= "") and rec.modelClass or rec.model or "?", true)
+    local stage = tonumber(look.engineStage) or 0
+    local paint = look.livery
+    if paint == nil or paint == "Default" then paint = look.exterior end
+    if paint == nil or paint == "Default" then paint = T("De série", "Stock") end
+    local states = { stored = T("Guardado", "Stored"), street = T("Na rua", "On the street"), lost = T("Perdido", "Lost") }
+    local function pctOf(x) return string.format("%d%%", math.floor((x or 1) * 100 + 0.5)) end
+    local rows = {
+        { label = T("Modelo", "Model"), value = model },
+        { label = T("Motor", "Engine"), value = stage > 0 and string.format(T("Estágio %d", "Stage %d"), stage) or T("De série", "Stock") },
+        { label = T("Placa", "Plate"), value = L.plateText(look.plate) or "-" },
+        { label = T("Pintura", "Paint"), value = tostring(paint):gsub("_", " ") },
+    }
+    if state and states[state] then rows[#rows + 1] = { label = T("Situação", "Status"), value = states[state] } end
+    return {
+        brand = (model:match("^(%S+)") or model),
+        rows = rows,
+        bars = {
+            { label = T("Saúde do motor", "Engine health") .. "  " .. pctOf(c.engine), value = c.engine or 1 },
+            { label = T("Lataria", "Body") .. "  " .. pctOf(c.body), value = c.body or 1 },
+            { label = T("Tanque", "Fuel") .. "  " .. pctOf(c.fuel), value = c.fuel or 1 },
+        },
+    }
 end
 
 --- Maior número usado nos ids "g<n>" (para não repetir id depois de importar/editar à mão).
@@ -1306,7 +1370,7 @@ local function applyCondition(v, c)
 end
 
 -- Aplica o registro inteiro num carro recém-criado: visual, estado, pronto para dirigir, tags.
-local function applyRecord(v, rec)
+local function applyRecord(v, rec, preview)
     local look = copy(rec.look or {})
     local bs = bodyshop()
     local done = false
@@ -1318,6 +1382,12 @@ local function applyRecord(v, rec)
     end
     if not done then basicApplyLook(v, rec.look or {}) end
     applyCondition(v, rec.condition)
+    if preview then
+        -- Prévia do seletor: vitrine, não um carro do jogador (sem tags da garagem, sem evento).
+        pcall(function() v:BlockAllPlayerInteractions(true) end)
+        addTag(v, CONFIG.PREVIEW_TAG)
+        return
+    end
     pcall(function() v:BlockAllPlayerInteractions(false) end)
     pcall(function() v.bStartEngineOnEntry = true end)
     addTag(v, CONFIG.TAG)
@@ -1403,7 +1473,8 @@ local function findNewVehicle(set, t)
             local l = loc(v)
             if l and math.sqrt((l.X - t.loc.X) ^ 2 + (l.Y - t.loc.Y) ^ 2) < 1000 then
                 local ok, c = pcall(function() return v:GetClass():GetFName():ToString() end)
-                if ok and c and modelKey(c) == want and not hasTag(v, CONFIG.TAG) and not hasTag(v, "MafiaTraffic") then return v end
+                if ok and c and modelKey(c) == want and not hasTag(v, CONFIG.TAG) and not hasTag(v, "MafiaTraffic")
+                    and not hasTag(v, CONFIG.PREVIEW_TAG) then return v end
             end
         end
     end
@@ -1453,7 +1524,7 @@ local function pumpTickets(set)
             end
         end
         if v and not t.done then
-            try("aplicar registro", applyRecord, v, t.rec)
+            try("aplicar registro", applyRecord, v, t.rec, t.preview)
             finishTicket(t, v, nil)
         end
         if not t.done then keep[#keep + 1] = t end
@@ -1557,10 +1628,15 @@ local function freeSpawnPoint(base, set)
     for _, p in ipairs(L.spawnCandidates(base, CONFIG.SPAWN_OFFSETS)) do
         local busy = false
         for _, a in pairs(set) do
-            local l = loc(a)
-            if l and dist(l, p) < CONFIG.SPAWN_CLEARANCE then busy = true; break end
+            -- a prévia do seletor (ou um ator morrendo) não ocupa a vaga: some antes da retirada
+            if not beingDestroyed(a) and not hasTag(a, CONFIG.PREVIEW_TAG) then
+                local l = loc(a)
+                if l and dist(l, p) < CONFIG.SPAWN_CLEARANCE then busy = true; break end
+            end
         end
-        for _, t in ipairs(S.tickets) do if t.loc and dist(t.loc, p) < CONFIG.SPAWN_CLEARANCE then busy = true end end
+        for _, t in ipairs(S.tickets) do
+            if not t.preview and t.loc and dist(t.loc, p) < CONFIG.SPAWN_CLEARANCE then busy = true end
+        end
         if not busy then return p end
     end
     return nil
@@ -1571,7 +1647,7 @@ local function retrieve(id, opts)
     if not S.enabled then return nil, "garagem desligada" end
     local rec = findRecord(id)
     if not rec then return nil, "não está na garagem: " .. tostring(id) end
-    for _, t in ipairs(S.tickets) do if t.id == id then return nil, "o carro já está saindo" end end
+    for _, t in ipairs(S.tickets) do if t.id == id and not t.preview then return nil, "o carro já está saindo" end end
     local set = vehicleSet()
     if rec.status == "out" and aliveIds(set)[id] then return nil, "o carro já está na rua" end
     local l = nil
@@ -1776,7 +1852,8 @@ local function panelRows(g)
         local state = onStreet and T("  (na rua)", "  (on the street)") or (out and T("  (perdido)", "  (lost)") or "")
         rows[#rows + 1] = {
             label = string.format(T("Retirar: %s", "Retrieve: %s"), displayName(r)),
-            right = string.format(T("motor %s  tanque %s%s", "engine %s  fuel %s%s"), pct(c.engine), pct(c.fuel), state),
+            -- espaço inicial: o painel do F12 cola label e right ("bonus #2engine 100%", 28/11)
+            right = "  " .. string.format(T("motor %s  tanque %s%s", "engine %s  fuel %s%s"), pct(c.engine), pct(c.fuel), state),
             enabled = not onStreet,
             data = { action = "retrieve", id = r.id, garage = g.id },
         }
@@ -1871,6 +1948,272 @@ local function tickPanel(ppos)
     end
     local g = garageById(S.panel.garage)
     if not (g and ppos and dist(ppos, g.pos) <= CONFIG.PANEL_CLOSE_RADIUS) then closePanel() end
+end
+
+---------------------------------------------------------------------------
+-- Tela da garagem: MafiaUI.CarSelector (réplica da tela nativa). Sem o componente, ou com
+-- CONFIG.SELECTOR desligado, cai no painel antigo (openPanel). Nenhum UObject fica guardado:
+-- a prévia e o carro da aba GUARDAR são {addr, name}, relidos por vehicleSet() a cada uso.
+---------------------------------------------------------------------------
+local function selectorApi()
+    local m = ui()
+    if m and type(m.CarSelector) == "table" and type(m.CarSelector.Open) == "function" then return m.CarSelector end
+    return nil
+end
+
+local function selectorOpen()
+    local cs = selectorApi()
+    if not cs then return false end
+    local ok, open = pcall(cs.IsOpen)
+    return ok and open == true
+end
+
+-- Destrói toda prévia nossa ainda viva (tag), inclusive de uma recarga no meio da sessão.
+local function sweepPreviews(set)
+    local n = 0
+    for _, a in pairs(set or vehicleSet()) do
+        if hasTag(a, CONFIG.PREVIEW_TAG) and not beingDestroyed(a) then destroyActor(a); n = n + 1 end
+    end
+    if n > 0 then dbg("prévias removidas: " .. n) end
+    return n
+end
+
+local function destroyPreview()
+    local sel = S.sel
+    if not sel then return end
+    sel.ticket = nil -- o onDone do ticket destrói o carro se ele nascer depois
+    sel.token = {}
+    if sel.previewRef then
+        local v = lookup(vehicleSet(), sel.previewRef)
+        if v then destroyActor(v) end
+        sel.previewRef = nil
+    end
+    sel.previewId = nil
+end
+
+local function selectorMessage(text)
+    local cs = selectorApi()
+    if cs and S.sel then pcall(cs.Update, { message = text or "" }) end
+end
+
+local function moneyText()
+    local eco = rawget(_G, "MafiaEconomy")
+    if type(eco) ~= "table" or type(eco.GetMoney) ~= "function" then return nil end
+    local ok, m = pcall(eco.GetMoney)
+    if ok and type(m) == "number" then return tostring(math.floor(m)) end
+    return nil
+end
+
+local function selectorTabs(g)
+    local set = vehicleSet()
+    local alive = aliveIds(set)
+    local d = db()
+    local list = {}
+    for _, r in ipairs(d.cars) do list[#list + 1] = r end
+    table.sort(list, function(a, b)
+        if (a.status == "stored") ~= (b.status == "stored") then return a.status == "stored" end
+        return (tonumber(a.id:match("%d+")) or 0) < (tonumber(b.id:match("%d+")) or 0)
+    end)
+    local items = {}
+    for _, r in ipairs(list) do
+        local onStreet = r.status == "out" and alive[r.id] ~= nil
+        local state = onStreet and "street" or (r.status == "out" and "lost" or "stored")
+        items[#items + 1] = {
+            id = r.id, title = displayName(r),
+            subtitle = friendlyName(r.modelClass ~= "" and r.modelClass or r.model, true),
+            badge = onStreet and T("Na rua", "On the street") or (state == "lost" and T("Perdido", "Lost") or nil),
+            enabled = not onStreet,
+            primaryLabel = T("Retirar", "Retrieve"),
+            detail = L.recordDetail(r, state),
+            data = { action = "retrieve", id = r.id, garage = g.id },
+        }
+    end
+    local tabs = {
+        {
+            id = "stored", label = T("Carros guardados", "Stored cars"), listTitle = T("Carros", "Cars"),
+            count = string.format("%d/%d", #d.cars, CONFIG.CAPACITY), items = items,
+            emptyText = T("Garagem vazia", "Garage empty"),
+        },
+    }
+    -- A pé, com o último carro parado na garagem e vazio: aba para guardar direto.
+    local last = S.lastVeh and lookup(set, S.lastVeh)
+    if last and not playerVehicleNow() and L.carAtGarage(loc(last), g, CONFIG.SPAWN_ACCEPT_RADIUS)
+        and occupants(last) == 0 then
+        local id = idOf(last)
+        local rec = id and findRecord(id)
+        local data = capture(last)
+        local name = rec and displayName(rec) or friendlyName(classPathOf(last) or "?", true)
+        tabs[2] = {
+            id = "store", label = T("Guardar", "Store"), listTitle = T("Carro na garagem", "Car at the garage"),
+            count = string.format("%d/%d", #d.cars, CONFIG.CAPACITY),
+            items = { {
+                id = "store", title = name, subtitle = T("Parado na garagem", "Parked at the garage"),
+                enabled = rec ~= nil or #d.cars < CONFIG.CAPACITY,
+                primaryLabel = T("Guardar", "Store"),
+                detail = L.recordDetail(data or {}, nil),
+                data = { action = "store", ref = refOf(last) },
+            } },
+        }
+    end
+    return tabs
+end
+
+local function spawnPreview(token, id)
+    local sel = S.sel
+    if not (sel and sel.token == token and sel.spot) then return end
+    local rec = findRecord(id)
+    if not rec then return end
+    local t, err = spawnRecord(rec, sel.spot, nil)
+    if not t then
+        log("prévia indisponível: " .. tostring(err))
+        selectorMessage(T("Prévia indisponível", "Preview unavailable"))
+        return
+    end
+    t.preview = true
+    sel.ticket, sel.previewId = t, id
+    t.onDone = function(v)
+        if not v then return end
+        local s2 = S.sel
+        if not (s2 and s2.ticket == t) then destroyActor(v); return end -- foco mudou ou fechou
+        s2.ticket = nil
+        s2.previewRef = refOf(v)
+        dbg("prévia pronta: " .. tostring(id))
+    end
+end
+
+local function onSelectorFocus(item, tabId)
+    local sel = S.sel
+    if not sel then return end
+    local cs = selectorApi()
+    if tabId == "store" then
+        destroyPreview()
+        local v = item and item.data and lookup(vehicleSet(), item.data.ref)
+        local l = v and loc(v)
+        if cs and l then pcall(cs.SetSubject, { X = l.X, Y = l.Y, Z = l.Z, Yaw = yawOf(v) }) end
+        return
+    end
+    if cs and sel.spot then pcall(cs.SetSubject, sel.spot) end
+    if not (sel.spot and item and item.data and item.data.action == "retrieve") then destroyPreview(); return end
+    if sel.previewId == item.id and (sel.ticket or sel.previewRef) then return end
+    destroyPreview()
+    local token = sel.token
+    ExecuteInGameThreadWithDelay(CONFIG.PREVIEW_DEBOUNCE_MS, function()
+        try("prévia", spawnPreview, token, item.id)
+    end)
+end
+
+local function onSelectorClosed(reason)
+    destroyPreview()
+    S.sel = nil
+    S.keyAt = os.clock()
+    try("prévias", sweepPreviews)
+    dbg("tela da garagem fechada: " .. tostring(reason))
+end
+
+local function closeSelector(reason)
+    local cs = selectorApi()
+    if S.sel and cs then pcall(cs.Close, reason or "garagem") end
+    if S.sel then onSelectorClosed(reason) end
+end
+
+local function onSelectorAction(id, item, tabId)
+    if id ~= "primary" or not (item and item.data) then return end
+    local sel = S.sel
+    if not sel then return end
+    local g = garageById(sel.garage)
+    local cs = selectorApi()
+    if item.data.action == "retrieve" then
+        local rid, gid = item.data.id, sel.garage
+        closeSelector("retirar")
+        -- Um passo depois: a prévia destruída já não conta como carro na vaga.
+        ExecuteInGameThreadWithDelay(300, function()
+            local t, err = retrieve(rid, { garage = gid })
+            if t then
+                toast(T("Retirando...", "Retrieving..."), "info")
+            else
+                log("tela: retirar falhou: " .. tostring(err))
+                toast(string.format(T("Não deu: %s", "Failed: %s"), errText(err)), "warn")
+            end
+        end)
+    elseif item.data.action == "store" then
+        local v = lookup(vehicleSet(), item.data.ref)
+        local msg
+        if not v then
+            msg = T("O carro não está mais aqui.", "The car is no longer here.")
+        else
+            local sid, err = store(v, { garage = sel.garage })
+            if sid then
+                msg = string.format(T("%s guardado.", "%s stored."), displayName(findRecord(sid)))
+                toast(msg, "success")
+            else
+                log("tela: guardar falhou: " .. tostring(err))
+                msg = string.format(T("Não deu: %s", "Failed: %s"), errText(err))
+            end
+        end
+        if cs and g and S.sel then pcall(cs.Update, { tabs = selectorTabs(g), tab = 1, selected = 1, message = msg }) end
+    end
+end
+
+local function openSelector(g)
+    local cs = selectorApi()
+    if not (CONFIG.SELECTOR and cs) then return false, "seletor indisponível" end
+    local set = vehicleSet()
+    sweepPreviews(set)
+    local spot = nil
+    local base = g.spawn or db().spots[g.id]
+    if CONFIG.PREVIEW and base then spot = freeSpawnPoint(base, set) end
+    S.sel = { garage = g.id, spot = spot, token = {} }
+    local spec = {
+        title = g.name,
+        balance = moneyText(),
+        background = spot and "veil" or "solid",
+        hidePlayer = true,
+        tabs = selectorTabs(g),
+        actions = {
+            { id = "primary", key = "F", label = T("Retirar", "Retrieve") },
+            { id = "camera", key = "C", label = T("Câmera", "Camera") },
+            { id = "view", key = "V", label = T("Visão", "View") },
+            { id = "exit", key = "Esc", label = T("Sair", "Exit") },
+        },
+        message = spot and "" or T("Sem prévia nesta garagem", "No preview at this garage"),
+        onFocus = function(item, _, tabId) try("foco", onSelectorFocus, item, tabId) end,
+        onAction = function(id, item, _, tabId) try("ação", onSelectorAction, id, item, tabId) end,
+        onClose = function(reason) try("fechar", onSelectorClosed, reason) end,
+    }
+    local ok, opened, why = pcall(cs.Open, spec)
+    if not (ok and opened) then
+        S.sel = nil
+        log("tela da garagem falhou: " .. tostring(ok and why or opened))
+        return false, tostring(ok and why or opened)
+    end
+    log(string.format("tela da garagem aberta: %s (%d registros, prévia %s)", g.id, #db().cars, spot and "sim" or "não"))
+    return true
+end
+
+-- Entrada única das teclas: a tela nova; sem ela, o painel antigo.
+local function openGarageUI(g)
+    g = garageById(g)
+    if not g then
+        local p = getPlayer()
+        g = L.nearestGarage(p and loc(p), garagesAvailable(), CONFIG.PANEL_CLOSE_RADIUS)
+    end
+    if not g then return false, "longe da garagem" end
+    if CONFIG.SELECTOR then
+        local ok = openSelector(g)
+        if ok then return true end
+    end
+    return openPanel(g)
+end
+
+-- Tela nativa aberta (garagem do jogo, cinemática): o view target deixou de ser o pawn.
+local function nativeViewActive()
+    local p = getPlayer()
+    if not p then return false end
+    local okC, pc = pcall(UEHelpers.GetPlayerController)
+    if not (okC and valid(pc)) then return false end
+    local ok, t = pcall(function() return pc:GetViewTarget() end)
+    if not (ok and valid(t)) then return false end
+    return addrOf(t) ~= addrOf(p)
 end
 
 ---------------------------------------------------------------------------
@@ -1981,6 +2324,8 @@ local function uiBlocked()
     if type(bs) == "table" and type(bs.IsOpen) == "function" then
         local ok, o = pcall(bs.IsOpen); if ok and o then return true end
     end
+    -- seletor aberto por outro mod (o nosso é S.sel)
+    if not S.sel and selectorOpen() then return true end
     return false
 end
 
@@ -2006,7 +2351,7 @@ local function showPrompt(g, mode)
 end
 
 local function tickPrompt(ppos, pv)
-    if S.pending or S.panel or uiBlocked() then return hidePrompt() end
+    if S.pending or S.panel or S.sel or S.secPress or uiBlocked() then return hidePrompt() end
     local avail = garagesAvailable()
     if pv then
         local vp = loc(pv)
@@ -2016,6 +2361,8 @@ local function tickPrompt(ppos, pv)
     end
     local g, d = L.nearestGarage(ppos, avail)
     if not (g and d <= (g.promptRadius or 1000)) then return hidePrompt() end
+    -- Tela nativa (garagem do jogo) aberta: o aviso G ficava por cima dela (captura de 28/11).
+    if nativeViewActive() then return hidePrompt() end
     -- Também no Enzo o aviso G aparece: ao vivo (2026-11-28) a garagem nativa usa um aviso próprio
     -- que só desenha a ação principal, então a secundária nativa funciona mas fica invisível.
     -- Ela continua ligada como atalho extra (onNativeSecondary).
@@ -2026,6 +2373,7 @@ local function onKey()
     if TEST_MODE or not S.enabled then return end
     if isPaused() then return end
     S.keyAt = os.clock()
+    if S.sel then return closeSelector("tecla " .. CONFIG.KEY) end
     if S.panel then return closePanel() end
     if S.pending then return cancelPending("cancelado pelo jogador", "cancelled by the player") end
     local p = S.prompt
@@ -2035,25 +2383,61 @@ local function onKey()
     local g = garageById(p.garage)
     if not g then return end
     hidePrompt()
-    if p.mode == "store" then startStore(g) else openPanel(g) end
+    if p.mode == "store" then startStore(g) else openGarageUI(g) end
 end
 
 -- Gancho nativo: o jogador apertou a tecla secundária num componente de interação.
-local function onNativeSecondary(compAddr)
+-- itype 1 = tecla secundária própria (abre direto); itype 0 = o E da porta (primária nativa, que
+-- abre a tela do jogo segurando ~1,5 s). Ao vivo (28/11) o toque no E dispara só o tipo 0: a
+-- decisão toque x segurar é feita sobre ele, no soltar (OnInteractionInputEnded).
+local function onNativeSecondary(compAddr, itype)
     if TEST_MODE or not S.enabled then return end
     local n = S.native
     if not (n and n.compAddr == compAddr and nativeActive()) then return end
     if uiBlocked() or isPaused() or not activeContext() then return end
     local g = garageById(n.garage)
     if not g then return end
-    log("tecla secundária nativa na " .. g.id)
-    if playerVehicleNow() then startStore(g) else openPanel(g) end
+    if itype == 1 then
+        log("tecla secundária nativa na " .. g.id)
+        if playerVehicleNow() then return startStore(g) end
+        return openGarageUI(g)
+    end
+    if playerVehicleNow() then return end
+    -- O E da porta é toque (secundária: nossa tela) E segurar (primária: tela nativa); os dois
+    -- começam com este mesmo evento. Decide no soltar (onNativeSecondaryEnd): toque abre a nossa,
+    -- segurar deixa só a nativa. Sem evento de soltar, decide em TAP_FALLBACK_MS pelo view target.
+    local press = { at = os.clock(), garage = g.id, compAddr = compAddr }
+    S.secPress = press
+    hidePrompt()
+    ExecuteInGameThreadWithDelay(CONFIG.TAP_FALLBACK_MS, function()
+        if S.secPress ~= press then return end
+        S.secPress = nil
+        if S.endSeen then return end -- o soltar existe e não veio: segurou e cancelou
+        if nativeViewActive() or uiBlocked() or isPaused() then return end
+        log("secundária: sem evento de soltar; abrindo pela espera")
+        try("tela", openGarageUI, press.garage)
+    end)
+end
+
+-- Soltou a tecla da interação no componente da garagem nativa.
+local function onNativeSecondaryEnd(compAddr, itype)
+    local press = S.secPress
+    if not (press and press.compAddr == compAddr) then return end
+    S.endSeen = true
+    S.secPress = nil
+    local now = os.clock()
+    if not L.isTap(press.at, now, CONFIG.TAP_MAX_SEC) then
+        log(string.format("secundária: segurou %.2f s (tipo %s): só a tela nativa", now - press.at, tostring(itype)))
+        return
+    end
+    if uiBlocked() or isPaused() or not activeContext() then return end
+    try("tela", openGarageUI, press.garage)
 end
 
 -- A tecla é da garagem agora? (o MafiaBodyshop não abre a oficina móvel por cima)
 local function ownsKey(name)
     if not S.enabled or type(name) ~= "string" or name:upper() ~= CONFIG.KEY then return false end
-    if S.promptShown or S.panel or S.pending then return true end
+    if S.promptShown or S.panel or S.sel or S.pending then return true end
     return os.clock() - (S.keyAt or -10) < 0.6
 end
 
@@ -2085,13 +2469,18 @@ local function tick()
     elseif S.worldAddr ~= wa then
         -- mundo novo: tudo o que estava vivo morreu com o anterior (não toca em nada)
         S.worldAddr, S.tickets, S.lastVeh, S.pending, S.panel, S.native = wa, {}, nil, nil, nil, nil
+        S.sel, S.secPress = nil, nil
         S.prompt, S.promptShown, S.swept = nil, false, false
     end
     if not getPlayer() then return end
     if isPaused() then return end
     db()
     migrateBodyshop()
-    if not S.swept then S.swept = true; try("spawners", sweepSpawners) end
+    if not S.swept then
+        S.swept = true
+        try("spawners", sweepSpawners)
+        if not S.sel then try("prévias", sweepPreviews) end
+    end
     if #S.tickets > 0 then pumpTickets(vehicleSet()) end
     local ok = activeContext()
     if not ok then
@@ -2116,6 +2505,7 @@ local function setEnabled(on)
     if S.enabled == on then return end
     S.enabled = on
     if not on then
+        closeSelector("módulo desligado")
         closePanel()
         hidePrompt()
         cancelPending(nil)
@@ -2207,6 +2597,16 @@ _G.MafiaGarage = {
         return L.nearestGarage(pos, garagesAvailable())
     end,
     OpenPanel = function(g) return try("OpenPanel", openPanel, g) end,
+    -- Tela da garagem (CarSelector); cai no painel antigo sem o MafiaUI.
+    Open = function(g) return try("Open", openGarageUI, g) end,
+    CloseSelector = function(reason) return try("CloseSelector", closeSelector, reason or "API") end,
+    Selector = function()
+        local sel = S.sel
+        if not sel then return { open = false } end
+        return { open = true, garage = sel.garage, spot = sel.spot and copy(sel.spot) or nil,
+                 previewId = sel.previewId, previewReady = sel.previewRef ~= nil, spawning = sel.ticket ~= nil }
+    end,
+    SweepPreviews = function() return try("SweepPreviews", sweepPreviews) end,
     PanelRows = function(g) g = garageById(g); return g and (try("PanelRows", panelRows, g)) or nil end,
     PanelSelect = function(row) return try("PanelSelect", panelSelect, row) end,
     Key = function() try("tecla", onKey) end,
@@ -2248,6 +2648,12 @@ local function registerMenu()
             { id = "capacity", name = T("Vagas na garagem", "Garage slots"), kind = "choice",
                 values = CONFIG.CAPACITY_VALUES, labels = labels,
                 get = function() return CONFIG.CAPACITY end, set = function(v) CONFIG.CAPACITY = tonumber(v) or CONFIG.CAPACITY end },
+            { id = "selector", name = T("Tela da garagem (estilo do jogo)", "Garage screen (game style)"), kind = "bool",
+                get = function() return CONFIG.SELECTOR end,
+                set = function(v) CONFIG.SELECTOR = v == true; if not CONFIG.SELECTOR then closeSelector("opção desligada") end end },
+            { id = "preview", name = T("Prévia do carro na tela", "Car preview on the screen"), kind = "bool",
+                get = function() return CONFIG.PREVIEW end,
+                set = function(v) CONFIG.PREVIEW = v == true end },
             { id = "auto_exit", name = T("Descer do carro ao guardar", "Get out of the car when storing"), kind = "bool",
                 get = function() return CONFIG.AUTO_EXIT end, set = function(v) CONFIG.AUTO_EXIT = v == true end },
             { id = "native_secondary", name = T("Tecla secundária na garagem do Enzo", "Secondary key at Enzo's garage"), kind = "bool",
@@ -2265,19 +2671,41 @@ end
 -- Gancho em /Script (os ganchos de UFunction BP não disparam neste build). Registrado uma vez
 -- por estado Lua; o despacho vai para a tabela atual (_G.MAFIAGARAGE_DISPATCH), então a recarga
 -- por dofile troca o código sem duplicar o gancho. O callback só compara números.
+local function registerEndHook()
+    -- Soltar a tecla (toque x segurar na porta do Enzo). Falha aqui não derruba o resto: sem ele,
+    -- a decisão vem pela espera (TAP_FALLBACK_MS).
+    if not rawget(_G, "MAFIAGARAGE_hookEndRegistered") then
+        local okE, errE = pcall(RegisterHook, P.hookEnd, function(self, itype)
+            local okA, a = pcall(function() return self:get():GetAddress() end)
+            if not okA or not a then return end
+            local okT, t = pcall(function() return itype:get() end)
+            local dsp = rawget(_G, "MAFIAGARAGE_DISPATCH")
+            if type(dsp) == "table" and type(dsp.secondaryEnd) == "function" and dsp.wants(a) then
+                ExecuteInGameThread(function() dsp.secondaryEnd(a, okT and t or nil) end)
+            end
+        end)
+        if okE then _G.MAFIAGARAGE_hookEndRegistered = true; log("gancho de soltar a tecla registrado")
+        else log("gancho de soltar a tecla falhou: " .. tostring(errE)) end
+    end
+end
+
 local function registerHook()
-    if rawget(_G, "MAFIAGARAGE_hookRegistered") then return true end
+    registerEndHook()
+    -- v2 (28/11): despacha os tipos 0 e 1 (o gancho v1, que só passava o tipo 1, pode seguir
+    -- registrado num estado Lua antigo; o despacho dele, "secondary", virou no-op).
+    if rawget(_G, "MAFIAGARAGE_hookV2Registered") then return true end
     local ok, err = pcall(RegisterHook, P.hook, function(self, itype)
         local okT, t = pcall(function() return itype:get() end)
-        if not okT or t ~= 1 then return end
+        if not okT or (t ~= 0 and t ~= 1) then return end
         local okA, a = pcall(function() return self:get():GetAddress() end)
         if not okA or not a then return end
         local dsp = rawget(_G, "MAFIAGARAGE_DISPATCH")
-        if type(dsp) == "table" and type(dsp.secondary) == "function" and dsp.wants(a) then
-            ExecuteInGameThread(function() dsp.secondary(a) end)
+        if type(dsp) == "table" and type(dsp.started) == "function" and dsp.wants(a) then
+            ExecuteInGameThread(function() dsp.started(a, t) end)
         end
     end)
     if not ok then log("gancho da tecla secundária falhou: " .. tostring(err)); return false end
+    _G.MAFIAGARAGE_hookV2Registered = true
     _G.MAFIAGARAGE_hookRegistered = true
     log("gancho da tecla secundária registrado")
     return true
@@ -2289,7 +2717,9 @@ if not TEST_MODE then
     _G.MAFIAGARAGE_DISPATCH = {
         key = function() try("tecla", onKey) end,
         wants = function(a) return S.native ~= nil and S.native.compAddr == a end,
-        secondary = function(a) try("secundária", onNativeSecondary, a) end,
+        secondary = function() end, -- gancho v1 (só tipo 1) de um estado antigo: o v2 trata
+        started = function(a, t) try("interação", onNativeSecondary, a, t) end,
+        secondaryEnd = function(a, t) try("secundária (soltar)", onNativeSecondaryEnd, a, t) end,
     }
     if not rawget(_G, "MAFIAGARAGE_keyRegistered") then
         local key = Key[CONFIG.KEY]
@@ -2322,7 +2752,7 @@ if not TEST_MODE then
             return true
         end
         if not registered then registered = registerMenu() == true end
-        if not rawget(_G, "MAFIAGARAGE_hookRegistered") and os.time() - hookRetryAt >= 10 then
+        if not rawget(_G, "MAFIAGARAGE_hookV2Registered") and os.time() - hookRetryAt >= 10 then
             hookRetryAt = os.time(); registerHook()
         end
         try("tick", tick)

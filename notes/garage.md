@@ -182,3 +182,24 @@ outras garagens.
 - O ponto de saída do Enzo fica na estrada do tráfego: um carro parado ali faz o tráfego desviar.
 - O bundle `map_markers.lua` não foi regenerado nesta entrega: o fonte do MafiaMapMarkers tem
   mudanças de outra sessão (marcadores de jobs) em andamento; o próximo build leva as duas.
+
+## 2026-11-28 — Tela da garagem no estilo nativo (MafiaUI.CarSelector)
+
+- G (ou toque no E na porta do Enzo) abre `openGarageUI` → CarSelector; sem MafiaUI ou com F12
+  "Tela da garagem" desligado, cai no painel antigo. Abas: CARROS GUARDADOS (F retira) e GUARDAR
+  (último carro parado na garagem e vazio; F guarda). Ficha: modelo, motor (estágio), placa,
+  pintura, situação; barras de saúde do motor, lataria e tanque (dados do registro; potência/
+  peso nativos não são legíveis sem a tela do jogo).
+- **Prévia**: o carro focado nasce pelo mesmo `spawnRecord` no ponto de saída da garagem
+  (`freeSpawnPoint`), com tag `MafiaGaragePreview`, sem tags da garagem e com interação bloqueada;
+  debounce 350 ms; destruído ao trocar foco/fechar; varredura por tag ao abrir, fechar e carregar.
+  O palco nativo (`StagePos`, 25 m abaixo) não tem piso fora da tela do jogo (visto ao vivo).
+  Garagem sem ponto de saída: variante sem carro (fundo preto e nome grande).
+- **Toque x segurar no E (Enzo)**: ao vivo, o E dispara `OnInteractionInputStarted` com tipo **0**
+  (primária), nunca 1. Gancho v2 (`MAFIAGARAGE_hookV2Registered`) despacha 0 e 1; o tipo 0 só marca
+  o aperto e `OnInteractionInputEnded` decide: até 0,45 s abre a nossa tela; mais que isso, só a
+  nativa. Sem evento de soltar, espera 2 s e só abre se o view target ainda for o pawn.
+- **Aviso por cima da tela nativa**: a pé, `tickPrompt` esconde o aviso quando o view target não é
+  o pawn (a tela nativa usa um CineCameraActor).
+- Painel antigo: espaço antes da coluna direita (`bonus #2engine 100%`).
+- Testes: `garage_logic.lua` 90 ok / 0 (16 novos: toque, placa, ficha).

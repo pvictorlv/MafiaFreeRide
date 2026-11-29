@@ -461,3 +461,30 @@ fallback UMG.
 - Fix definitivo pendente: usar `UPrimeView` e exigir `WidgetComponent` válido antes do
   `AddToViewport`, ou manter o Noesis desligado. Reteste ao vivo obrigatório antes de religar.
 
+
+## 2026-11-28 — CarSelector (tela cheia no estilo da garagem nativa)
+
+`_G.MafiaUI.CarSelector`: `Open(spec)`, `Update(patch)`, `Close(reason)`, `IsOpen()`,
+`Key(name)` (`up/down/a/d/left/right/f/enter/c/v/esc`), `SetSubject({X,Y,Z,Yaw}|nil)`,
+`Selected()`, `Status()`. Formato do `spec` no doc de `csOpen` (abas com itens `{id, title,
+subtitle, badge, enabled, primaryLabel, detail = {brand, rows, bars}}`, `actions`, `balance`,
+`background = "veil"|"solid"`, `pause`, `hidePlayer`, `hideHud`, callbacks `onFocus/onAction/
+onTab/onClose`). Medidas em `CONFIG.CAR_SELECTOR`, tiradas de `ui-ref-native-garage-cars-list.png`.
+
+- Layout em CanvasPanel com posições de referência 1920x1080; coluna direita ancorada à direita.
+  Item focado amarelo com sublinhado de 2px (VerticalBox auto-size = largura do texto); última
+  linha em 35% de opacidade quando há mais itens; barra de rolagem fina. Teclas como no rodapé
+  nativo (caixa branca + letra `pureBlack`). Losango = Border 45° (`SetRenderTransformAngle`).
+- Laterais escurecidas por 19 faixas sobrepostas de `pureBlack` com alfa derivado (sem corte duro);
+  véu `pureBlack15` no centro. Cores novas na paleta: `pureBlack15` (as faixas usam `pureBlack`
+  com outro alfa via `csAlpha`).
+- Entrada: `SetIgnoreMove/LookInput`, `pawn:DisableInput(pc)`; restaura só o que fez. HUD nativo:
+  `AHUD.bShowHUD = false` (some vida/arma e o prompt "E" nativo; verificado ao vivo) e os prompts
+  do MafiaUI são suprimidos enquanto aberto. Esc fecha (na visão livre volta) e arma o guarda do
+  pause. Teclas novas registradas com flag própria (`MAFIAUI_keys2Registered`); fora do seletor o
+  despacho ignora A/D/F/C/V/setas.
+- Câmera: CameraActor nosso, 3 ângulos (C), view target restaurado e câmera destruída depois do
+  blend; reafirma o view target por ~6 s se o jogo trocar.
+- Verificado ao vivo (canal y, 28/11 22:03–22:11): abrir, foco, C, V, Esc sem pause, HUD/câmera/
+  entrada restaurados. Capturas `production/qa/evidence/garage-native-*.png`.
+- Não verificado: navegação com muitos itens (só 1 registro no save) e a rolagem.
