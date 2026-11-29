@@ -281,7 +281,7 @@ local CONFIG = {
         "SuspDamping", "SuspSwayBarAdd", "WheelGrip", "WheelBrake", "SteeringResponse",
         "ControlsResponse", "ImpactThreshold", "ImpactDamage", "WeaponDamage", "ImpactDeform" },
     PERF_ADDITIVE = { SuspSwayBarAdd = true },
-    PERF_LEVEL_NAMES = { T("Série", "Stock"), T("Nível I", "Level I"), T("Nível II", "Level II"), T("Nível III", "Level III") },
+    PERF_LEVEL_NAMES = { T("De série", "Stock"), T("Nível I", "Level I"), T("Nível II", "Level II"), T("Nível III", "Level III") },
     PERF_CATEGORIES = {
         { id = "brakes", label = T("Freios", "Brakes"),
           fields = { DriveBrake = { 1.15, 1.30, 1.50 }, WheelBrake = { 1.15, 1.30, 1.50 } } },
@@ -2910,7 +2910,7 @@ local function savedRows(v)
     for _, r in ipairs(list) do
         if r.status == "stored" then
             rows[#rows + 1] = { kind = "saved_spawn", value = r.id, rec = r, price = 0, previewable = false,
-                label = string.format(T("Retirar: %s", "Take out: %s"), name(r)) }
+                label = string.format(T("Retirar: %s", "Retrieve: %s"), name(r)) }
         end
     end
     for _, r in ipairs(list) do
@@ -4187,14 +4187,14 @@ end
 function PX.enginePct(stage)
     local mult = CONFIG.ENGINE_MULTS[(tonumber(stage) or 0) + 1] or 1
     local pct = math.floor((mult - 1) * 100 + 0.5)
-    if pct == 0 then return T("Série", "Stock") end
+    if pct == 0 then return T("De série", "Stock") end
     return string.format("%+d%%", pct)
 end
 
 -- Efeito de um nível de DESEMPENHO: o multiplicador do primeiro campo da categoria (os
 -- campos de uma categoria andam juntos). Dado real do CONFIG; nada estimado.
 function PX.perfPct(catId, level)
-    if (tonumber(level) or 0) <= 0 then return T("Série", "Stock") end
+    if (tonumber(level) or 0) <= 0 then return T("De série", "Stock") end
     for _, c in ipairs(CONFIG.PERF_CATEGORIES) do
         if c.id == catId then
             local names = {}
