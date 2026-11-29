@@ -1675,7 +1675,9 @@ end
 -- pode ter esperado 1 tick (marked=true: S.dead[p] já foi posto para o mesmo alvo não contar
 -- duas vezes) e re-buscado o ator por caminho+endereço.
 -- from: posição do atirador (escolhe a montage); velocity: velocidade do ragdoll (atropelamento)
-local function killCivilianCore(civ, p, from, isHead, velocity, cause, marked)
+-- byPlayer (opcional): autor conhecido. Atropelamento passa true/false (carro do jogador ou não);
+-- o MafiaPolice ignora civilian_killed com byPlayer == false. nil = desconhecido (tiro etc.).
+local function killCivilianCore(civ, p, from, isHead, velocity, cause, marked, byPlayer)
     if not alive(civ) then return end
     if not isAmbientCivilian(civ) then return end
     if not marked and S.dead[p] then return end
@@ -1708,7 +1710,8 @@ local function killCivilianCore(civ, p, from, isHead, velocity, cause, marked)
         end
         local vp = objPath(vehicle)
         emit("civilian_killed", { victim = civ, cause = velocity and "runover" or (cause == "tiro" and "shot" or (cause or "other")),
-            location = { X = civLoc.X, Y = civLoc.Y, Z = civLoc.Z }, vehicle = vehicle, inVehicle = true })
+            location = { X = civLoc.X, Y = civLoc.Y, Z = civLoc.Z }, vehicle = vehicle, inVehicle = true,
+            byPlayer = byPlayer })
         local n = M.panicAround(civLoc, CONFIG.PANIC_RADIUS, p)
         if CONFIG.LOG_HITS then
             log(string.format("civil morto no veículo (%s): %s em %s, montage %.2fs, %d civis em pânico",
@@ -1736,7 +1739,8 @@ local function killCivilianCore(civ, p, from, isHead, velocity, cause, marked)
     end
 
     local kind = velocity and "runover" or (cause == "tiro" and "shot" or (cause or "other"))
-    emit("civilian_killed", { victim = civ, cause = kind, location = { X = civLoc.X, Y = civLoc.Y, Z = civLoc.Z } })
+    emit("civilian_killed", { victim = civ, cause = kind, location = { X = civLoc.X, Y = civLoc.Y, Z = civLoc.Z },
+        byPlayer = byPlayer })
     local n = M.panicAround(civLoc, CONFIG.PANIC_RADIUS, p)
     if CONFIG.LOG_HITS then
         log(string.format("civil morto (%s): %s, montage %.2fs, %d civis em pânico", cause or "?", p:match("[^.]+$") or p, len, n))
@@ -1748,7 +1752,7 @@ end
 -- release o ator pode ser destruído/condenado no mesmo tick: marca a morte (o mesmo alvo não
 -- conta duas vezes), adia 1 tick e re-busca por caminho+endereço antes de tocar mesh/montage/
 -- ragdoll. Nenhuma UFunction é chamada no participante recém-liberado neste tick.
-function M.killCivilian(civ, from, isHead, velocity, cause)
+function M.killCivilian(civ, from, isHead, velocity, cause, byPlayer)
     if not alive(civ) then return end
     if not isAmbientCivilian(civ) then return end
     local p = objPath(civ)
@@ -1773,12 +1777,12 @@ function M.killCivilian(civ, from, isHead, velocity, cause)
                     end
                     return
                 end
-                killCivilianCore(c2, p, fromCopy, isHead, velocity, cause, true)
+                killCivilianCore(c2, p, fromCopy, isHead, velocity, cause, true, byPlayer)
             end)
         end)
         return
     end
-    killCivilianCore(civ, p, from, isHead, velocity, cause, false)
+    killCivilianCore(civ, p, from, isHead, velocity, cause, false, byPlayer)
 end
 
 local function onCivilianShot(civ, from, isHead)
@@ -2333,6 +2337,24 @@ local function onAggregateHits(ctx)
     if ray then panicNearShot(ab, from, ray, hitSet) end
 end
 
+-- O jogador está neste veículo (é o pawn ou está preso a ele)? Atropelamento por carro do
+-- trânsito NPC não é crime do jogador: em 28/11 (21:25 e 22:09) o jogador a pé ficou procurado
+-- porque o evento saía sem autor e o MafiaPolice trata autor desconhecido como o jogador.
+local function drivenByPlayer(vehicle)
+    local pawn = UEHelpers.GetPlayer()
+    if not alive(pawn) or not alive(vehicle) then return false end
+    local okA, va = pcall(function() return vehicle:GetAddress() end)
+    if not okA then return false end
+    local okP, pa = pcall(function() return pawn:GetAddress() end)
+    if okP and pa == va then return true end
+    local okR, par = pcall(function() return pawn:GetAttachParentActor() end)
+    if okR and alive(par) then
+        local okB, pb = pcall(function() return par:GetAddress() end)
+        if okB and pb == va then return true end
+    end
+    return false
+end
+
 local function onTouch(_, _ctx, receiverParam, instigatorParam)
     if not S.active or not CONFIG.RUNOVER then return end
     local ctrl, inst = receiverParam:get(), instigatorParam:get()
@@ -2353,7 +2375,7 @@ local function onTouch(_, _ctx, receiverParam, instigatorParam)
     if kmh < CONFIG.RUNOVER_MIN_KMH then return end
     local k = CONFIG.RUNOVER_IMPULSE_SCALE
     M.killCivilian(civ, nil, false, { X = v.X * k, Y = v.Y * k, Z = math.max(v.Z * k, 150.0) },
-        string.format("atropelado a %.0f km/h", kmh))
+        string.format("atropelado a %.0f km/h", kmh), drivenByPlayer(vehicle))
 end
 
 local function playerVehicle(pawn)
@@ -2449,7 +2471,7 @@ local function checkRunover(pawn)
                 kmh = math.min(kmh, real)
             end
             if prev and kmh >= CONFIG.RUNOVER_MIN_KMH then
-                moving[#moving + 1] = { prev = prev, loc = loc, vel = vel, kmh = kmh }
+                moving[#moving + 1] = { prev = prev, loc = loc, vel = vel, kmh = kmh, veh = veh }
             end
         end
     end
@@ -2474,7 +2496,7 @@ local function checkRunover(pawn)
                         if cp and not S.dead[cp] and alive(civ) and vehicleOfAttachment(civ) == nil then
                             local k = CONFIG.RUNOVER_IMPULSE_SCALE
                             M.killCivilian(civ, nil, false, { X = m.vel.X * k, Y = m.vel.Y * k, Z = math.max(m.vel.Z * k, 150.0) },
-                                string.format("atropelado a %.0f km/h", m.kmh))
+                                string.format("atropelado a %.0f km/h", m.kmh), drivenByPlayer(m.veh))
                             killed = true
                         end
                         break

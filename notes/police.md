@@ -540,3 +540,19 @@ Eventos emitidos (só números, strings e booleanos; nunca UObject), via `emitPo
   e a testemunha ainda vale (antes de `dispatchReport`). `witness` = testemunha civil ou policial.
 - `player_seen_by_police {level}` quando nenhum policial via e um passa a ver (checagem de visão,
   `SightCheckSec`), no máximo um a cada `SeenEventMinSec = 5` s. Só existe com procurado > 0.
+
+## 2026-11-28 — procurado "sem motivo": atropelamento do trânsito NPC
+
+- Queixa do usuário: "às vezes do nada fico sendo procurado; só de andar com arma na rua já vem polícia".
+- Log do dia: os dois únicos crimes foram `civilian_killed` (21:25 e 22:09), ambos
+  `civil morto (atropelado a 21-28 km/h)` por carro do MafiaTraffic com o jogador a pé. O
+  MafiaCivilianCombat emitia o evento sem autor e o `reportCrime` trata `byPlayer == nil` como o
+  jogador (só consulta o `KillInfo` de explosão). Nível 1, um policial vê o jogador armado, nível 2.
+- Arma na mão não é crime (`civilian_threatened` saiu da tabela em 27/11); a escalada veio do atropelamento.
+- Correção no MafiaCivilianCombat: `M.killCivilian(..., byPlayer)` e `killCivilianCore` levam o autor até
+  os dois `emit("civilian_killed")`; os dois caminhos de atropelamento (`onTouch` e `checkRunover`)
+  passam `drivenByPlayer(veículo)` (pawn é o veículo ou está preso a ele). O MafiaPolice já ignorava
+  `byPlayer == false`.
+- Ao vivo (hot-reload, 22:13): `killCivilian` de um civil a 29 m com `byPlayer=false` →
+  `civilian_killed ignorado (não foi o jogador)`, nível 0. Não testado: atropelamento com o jogador
+  dirigindo (caminho `true`), que segue contando como crime.
