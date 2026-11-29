@@ -221,6 +221,7 @@ end
 S.enabled = (S.enabled ~= false)
 S.markers = (S.markers ~= false)
 if type(S.iconSig) ~= "table" then S.iconSig = {} end
+if type(S.eventIds) ~= "table" then S.eventIds = {} end   -- ids de ícone vindos do MafiaEvents
 if type(S.pairs) ~= "table" then S.pairs = {} end
 
 -- config.ini é a fonte da verdade: o F12 grava [map_markers] e o reinício do jogo precisa
@@ -649,6 +650,23 @@ local function shopList()
     end
     -- Marcadores fixos de trabalho: mesma injeção estática das lojas (findOurIcon por id).
     for _, m in ipairs(S.jobMarkers or {}) do out[#out + 1] = m end
+    -- MafiaEvents: local/destino do evento ativo (lista vazia sem evento). Diferente dos
+    -- provedores acima, muda em jogo: os ids vistos ficam em S.eventIds e os que saem da lista
+    -- são escondidos em hideStaleEventIcons (senão o ícone de um evento encerrado ficava no mapa).
+    S.eventIdsNow = {}
+    local me = rawget(_G, "MafiaEvents")
+    if type(me) == "table" and type(me.Shops) == "function" then
+        local ok, list = pcall(me.Shops)
+        if ok and type(list) == "table" then
+            for _, s in ipairs(list) do
+                if type(s) == "table" and s.id then
+                    out[#out + 1] = s
+                    S.eventIdsNow[s.id] = true
+                    S.eventIds[s.id] = 0
+                end
+            end
+        end
+    end
     if #out == 0 then return nil end
     return out
 end
@@ -689,11 +707,33 @@ local function shopDesc(shop)
         or T("Loja", "Shop")
 end
 
+-- Esconde os ícones de evento (MafiaEvents) que saíram da lista: o evento acabou ou trocou de
+-- destino. Só ids já vistos em S.eventIds; nada é removido do array (mesma regra de hideIcons).
+-- O valor é quantas passadas o id já foi escondido: ensureIcons roda em mais de um array por
+-- tick (cache e data model), então o id é esquecido só depois de EVENT_HIDE_PASSES passadas.
+local EVENT_HIDE_PASSES = 6
+local function hideStaleEventIcons(arr)
+    local stale = {}
+    for id in pairs(S.eventIds) do
+        if not (S.eventIdsNow and S.eventIdsNow[id]) then stale[#stale + 1] = id end
+    end
+    for _, id in ipairs(stale) do
+        local icon = findOurIcon(arr, id)
+        if valid(icon) then
+            pcall(function() icon.bIsActive = false; icon.bIsVisible = false end)
+        end
+        S.iconSig[id] = nil
+        S.eventIds[id] = (S.eventIds[id] or 0) + 1
+        if S.eventIds[id] >= EVENT_HIDE_PASSES then S.eventIds[id] = nil end
+    end
+end
+
 -- Garante os ícones no array (cache ou data model). Não Remove nada do jogo:
 -- se desabilitado, marca os nossos como invisíveis.
 local function ensureIcons(arr, outer)
     if arr == nil then return 0, 0 end
     local shops = shopList()
+    hideStaleEventIcons(arr)
     if not shops then return 0, 0 end
     local made, updated = 0, 0
     for _, shop in ipairs(shops) do

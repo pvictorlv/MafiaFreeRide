@@ -22,6 +22,7 @@ $modules = [ordered]@{
     'garage'          = 'MafiaGarage'
     'interiors'       = 'MafiaInteriors'
     'jobs'            = 'MafiaJobs'
+    'events'          = 'MafiaEvents'
     'menu'            = 'MafiaMenu'
 }
 foreach ($entry in $modules.GetEnumerator()) {

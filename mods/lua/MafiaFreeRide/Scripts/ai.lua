@@ -489,6 +489,13 @@ local function isGangMember(actor)
     return ok and r == true
 end
 
+-- Ator de evento do MafiaEvents (tag de ator "MFR_Event", hostis e vítimas): o evento dirige
+-- o alvo e a reação dele; a reaquisição daqui não pode sobrescrever isso. Também por tag.
+local function isEventActor(actor)
+    local ok, r = pcall(function() return actor:ActorHasTag(FName("MFR_Event")) end)
+    return ok and r == true
+end
+
 local function wantedClass(className)
     if type(className) ~= "string" then return false end
     return className:find("Carabinieri", 1, true) ~= nil
@@ -523,7 +530,8 @@ local function scanAgents()
         local actor = (type(e) == "userdata" and e.get) and e:get() or e
         if alive(actor) and charAlive(actor) then
             local cname = classOf(actor)
-            if wantedClass(cname) and not isProtected(actor, cname) and not isGangMember(actor) then
+            if wantedClass(cname) and not isProtected(actor, cname) and not isGangMember(actor)
+                and not isEventActor(actor) then
                 local c = controllerOf(actor)
                 if c and not isPlayerController(c) then
                     local addr = addrOf(actor)

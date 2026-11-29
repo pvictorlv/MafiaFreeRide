@@ -766,8 +766,19 @@ local function isScriptedActor(a)
     return hit == true
 end
 
+-- Hostil de evento do MafiaEvents (tag de ATOR "MFR_EventHostile"): é combatente, NUNCA civil.
+-- Fora do MCC inteiro (medo, fuga, morte do MCC); matá-lo não emite civilian_killed.
+local EVENT_HOSTILE_TAG = "MFR_EventHostile"
+local function isEventHostile(a)
+    if not alive(a) then return false end
+    local hit = false
+    pcall(function() hit = a:ActorHasTag(FName(EVENT_HOSTILE_TAG)) end)
+    return hit == true
+end
+
 local function isAmbientCivilian(civ)
     if isAlliesActor(civ) then return false end
+    if isEventHostile(civ) then return false end
     -- Roteirizado: elegível (morte/eventos) mesmo sem definição ambiental; a reação é filtrada
     -- nos gates acima.
     if isScriptedActor(civ) then return true end
@@ -3194,6 +3205,12 @@ function M.lootLookedAtBody()
     local pawn = getPlayer()
     if not pawn or not S.active or not CONFIG.LOOT then return 0 end
     if vehicleOfAttachment(pawn) then return 0 end   -- saque nativo é a pé; no carro o E é do roubo
+    -- MafiaEvents: com o aviso de um evento de rua na tela, o E é do evento.
+    local ev = rawget(_G, "MafiaEvents")
+    if type(ev) == "table" and type(ev.ClaimsInteract) == "function" then
+        local oke, evClaimed = pcall(ev.ClaimsInteract)
+        if oke and evClaimed then return 0 end
+    end
     -- Roubo de carro em andamento PERTO do carro do job, ou prompt nativo de entrada ativo:
     -- o E pertence ao carro. Um job vivo longe (jogador saqueando um corpo a alguns metros)
     -- NÃO pode bloquear o saque. Ceder evita a T-pose (entrada nativa com o ABP desligado

@@ -660,8 +660,18 @@ end
 
 -- Motivo para NÃO iniciar o roubo nem disparar a entrada nativa agora (nil = livre). Os três
 -- disputam a mesma tecla E; disparar por cima do saque deixa o jogador em T-pose.
+-- MafiaEvents.ClaimsInteract: true com o aviso de um evento de rua na tela (o E é do evento).
+-- Ausente, erro ou false = livre.
+local function eventsClaimsInteract()
+    local api = rawget(_G, "MafiaEvents")
+    if type(api) ~= "table" or type(api.ClaimsInteract) ~= "function" then return false end
+    local ok, res = pcall(api.ClaimsInteract)
+    return ok and res == true
+end
+
 local function entryConflictReason(vehicle, player)
     if mccIsLooting() then return "saque em andamento" end
+    if eventsClaimsInteract() then return "E do evento de rua" end
     local attach = nil
     pcall(function() attach = player and player:GetAttachParentActor() end)
     if isValid(attach) then return "jogador em entrada/saída" end

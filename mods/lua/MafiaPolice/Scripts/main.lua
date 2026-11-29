@@ -170,6 +170,8 @@ local CONFIG = {
         -- Sempre conta como denúncia e leva ao nível I; com policiais em cena, contraband_seen
         -- passa a valer. Sem isto o contrabando nunca tinha risco no nível 0.
         contraband_tip      = { heat = 10, unwitnessed = 1,   radius = 3000, cooldown = 60 },
+        -- MafiaEvents: o jogador entrou no assalto (caminho "Later"). Só conta com testemunha.
+        robbery             = { heat = 15, unwitnessed = 0,   radius = 4000, cooldown = 10 },
     },
     FenceTipChance = 0.15,
     -- Policial do mod que vê o jogador conta como testemunha e multiplica o calor.
@@ -2024,6 +2026,22 @@ local function reportCrime(kind, data)
                 log("tiro de NPC ignorado (não foi o jogador)")
             end
             return
+        end
+        -- MafiaEvents: legítima defesa durante um evento de rua (hostil do evento engajado ou
+        -- fugindo, ou logo depois). Módulo ausente ou com erro -> o tiro conta como sempre.
+        if kind == "shots_fired" then
+            local ME = rawget(_G, "MafiaEvents")
+            if type(ME) == "table" and type(ME.SelfDefenseActive) == "function" then
+                local okSD, sd = pcall(ME.SelfDefenseActive)
+                if okSD and sd == true then
+                    local tn = now()
+                    if not S.lastSelfDefenseLogAt or tn - S.lastSelfDefenseLogAt >= 5 then
+                        S.lastSelfDefenseLogAt = tn
+                        log("tiro ignorado (legítima defesa em evento)")
+                    end
+                    return
+                end
+            end
         end
         if byPlayer == false then
             log(string.format("%s ignorado (não foi o jogador)", kind))

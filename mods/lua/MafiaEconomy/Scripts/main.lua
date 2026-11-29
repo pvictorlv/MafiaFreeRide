@@ -1388,6 +1388,12 @@ local function onKey(name)
             local okc, claimed = pcall(jobs.ClaimsInteract)
             if okc and claimed then return end
         end
+        -- MafiaEvents: com o aviso de um evento de rua na tela, o E é do evento.
+        local ev = rawget(_G, "MafiaEvents")
+        if type(ev) == "table" and type(ev.ClaimsInteract) == "function" then
+            local oke, evClaimed = pcall(ev.ClaimsInteract)
+            if oke and evClaimed then return end
+        end
         local pawn = getPlayer()
         if not pawn or not isActive(pawn) then return end
         local ok, ploc = pcall(function() return pawn:K2_GetActorLocation() end)

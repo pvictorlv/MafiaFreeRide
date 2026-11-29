@@ -5,7 +5,7 @@
 local ROOT = ((os.getenv("MAFIA_MODDING_ROOT") or "E:/MafiaTOC-Modding"):gsub("\\", "/"))
 local MODS = {
     "MafiaAI", "MafiaAllies", "MafiaAmbient", "MafiaBodyshop", "MafiaCarTheft", "MafiaCivilianCombat",
-    "MafiaEconomy", "MafiaGarage", "MafiaInteriors", "MafiaJobs", "MafiaMapMarkers", "MafiaMenu",
+    "MafiaEconomy", "MafiaEvents", "MafiaGarage", "MafiaInteriors", "MafiaJobs", "MafiaMapMarkers", "MafiaMenu",
     "MafiaPedestrians", "MafiaPolice", "MafiaTraffic", "MafiaUI", "MafiaVehicleDamage", "MafiaVoice",
     "MafiaWorld", "MafiaFreeRide",
 }

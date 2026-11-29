@@ -2386,6 +2386,12 @@ end
 ---------------------------------------------------------------------------
 local function onKey(name)
     if name ~= "e" or not S.enabled or menuOpen() or confirmOpen() then return false end
+    -- MafiaEvents: com o aviso de um evento de rua na tela, o E é do evento.
+    local ev = rawget(_G, "MafiaEvents")
+    if type(ev) == "table" and type(ev.ClaimsInteract) == "function" then
+        local oke, evClaimed = pcall(ev.ClaimsInteract)
+        if oke and evClaimed then return false end
+    end
     if S.prompt == "contact" then talkToContact(); return true end
     if S.prompt == "taxi" then
         local p = player()
