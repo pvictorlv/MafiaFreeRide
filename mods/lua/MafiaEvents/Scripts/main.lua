@@ -62,7 +62,7 @@ local CONFIG = {
 
     -- Locais
     SpawnMin = 4000, SpawnMax = 8000,
-    SpawnAttempts = 6, ViewDotMax = 0.25, SpawnMaxDz = 600,
+    SpawnAttempts = 12, ViewDotMax = 0.25, SpawnMaxDz = 600, -- 12 = leque de 30° até a volta inteira (ruas estreitas: só 6 falhava, 2026-11-29)
     NavExtent = { X = 500, Y = 500, Z = 1000 }, NavSnapMax = 400, SpawnZOffset = 100,
     SiteMemoryCount = 3, SiteRadius = 20000, SiteMemorySec = 600,
 
@@ -105,10 +105,19 @@ local CONFIG = {
     HelpSpawnMin = 3000, HelpSpawnMax = 5000, HelpAskDist = 400, HelpAskSec = 20,
     HelpApproachSec = 60, HelpShopMin = 5000, HelpShopMax = 7000, HelpShopEngageDist = 1500,
     HelpShopClearDist = 8000, EscortMin = 15000, EscortMax = 25000, EscortArriveDist = 1200,
-    EscortFollowDist = 300, EscortGraceSec = 3, TrapChance = 0.15, TrapCooldownSec = 1200,
+    EscortFollowDist = 300, EscortRunDist = 600, EscortRunSpeed = 480, EscortWalkSpeed = 200,
+    EscortGraceSec = 3, TrapChance = 0.15, TrapCooldownSec = 1200,
     TrapHostiles = 3,
 
     MoveOrderSec = 1.0,              -- MoveToLocation por ator no máximo a cada N s
+    NativeDestination = true,        -- marcador 3D + GPS nativos no local/destino (MafiaUI.SetDestination)
+
+    -- Alcance (teste ao vivo 2026-11-29: jogador dentro de casa, NPCs sem caminho até ele)
+    RequireReachable = true,         -- diretor: o ponto de spawn precisa de caminho no navmesh até o jogador
+    PlayerNavMaxDz = 200,            -- jogador a mais disso (cm) do navmesh projetado = fora (sem evento)
+    StuckSec = 15, StuckProgress = 200, StuckMinDist = 1500, -- NPC que não se aproxima: inalcançável
+    AmbushApproachMaxSec = 90,       -- emboscada que não chega: termina calada (nunca avisa de longe)
+    HelpAskGiveUpDist = 5000,        -- pedido de ajuda: jogador se afasta mais que isso = ignorado
 
     -- Vozes (Wwise, AkAudioEvent do DIALOG_SYSTEMIC). [events] voices = true/false (F12).
     Voices = true,
@@ -509,10 +518,43 @@ do
         return acc.far >= sec
     end
 
-    --- Passo da briga: dano em [min,max] por r; devolve novo HP (>= 0).
-    function Logic.fightHit(hp, r, cfg)
-        local dmg = cfg.FightDamageMin + (cfg.FightDamageMax - cfg.FightDamageMin) * clamp(r or 0, 0, 1)
-        return math.max(0, hp - dmg)
+    --- Passo da briga: dano em [min,max] por r, vezes scale; devolve novo HP (>= floor, padrão 0).
+    function Logic.fightHit(hp, r, cfg, scale, floor)
+        local dmg = (cfg.FightDamageMin + (cfg.FightDamageMax - cfg.FightDamageMin) * clamp(r or 0, 0, 1)) * (scale or 1)
+        return math.max(floor or 0, hp - dmg)
+    end
+
+    --- Escala do dano para o nocaute cair perto de `duration`: com golpes médios alternados,
+    --- cada lutador apanha duration / intervaloMédio / 2 vezes. (Sem escala: ~20 s, visto ao vivo.)
+    function Logic.fightDamageScale(duration, cfg)
+        local meanInt = (cfg.FightHitMin + cfg.FightHitMax) / 2
+        local meanDmg = (cfg.FightDamageMin + cfg.FightDamageMax) / 2
+        local hits = duration / meanInt / 2
+        if hits <= 0 or meanDmg <= 0 then return 1 end
+        return clamp(100 / (hits * meanDmg), 0.05, 1)
+    end
+
+    --- NPC que não se aproxima: acc = {best, t}. true quando, a mais de StuckMinDist, a
+    --- distância não cai StuckProgress em StuckSec. Com `ploc` (posição do jogador), o relógio
+    --- zera quando o jogador se move mais que StuckProgress: quem anda enquanto o NPC vem
+    --- não faz a distância cair, e isso não é NPC travado (os prazos/abandono cobrem o resto).
+    function Logic.stuckTimer(acc, d, dt, cfg, ploc)
+        if ploc then
+            local pr = acc.pref
+            local dx, dy = pr and (ploc.X - pr.X) or 0, pr and (ploc.Y - pr.Y) or 0
+            if not pr or dx * dx + dy * dy > cfg.StuckProgress * cfg.StuckProgress then
+                acc.pref = { X = ploc.X, Y = ploc.Y }
+                acc.best, acc.t = d, 0
+                return false
+            end
+        end
+        if d <= cfg.StuckMinDist then acc.best, acc.t = d, 0; return false end
+        if acc.best == nil or d < acc.best - cfg.StuckProgress then
+            acc.best, acc.t = d, 0
+        else
+            acc.t = (acc.t or 0) + dt
+        end
+        return acc.t >= cfg.StuckSec
     end
 
     --- Intervalo até o próximo golpe.
@@ -759,6 +801,7 @@ local function loadSettings()
     CONFIG.ThreatMax = Logic.clamp(math.floor(CONFIG.ThreatMax), 0, 3)
     CONFIG.MaxHostiles = Logic.clamp(math.floor(CONFIG.MaxHostiles), 1, 4)
     CONFIG.FightDurationMax = math.max(CONFIG.FightDurationMin, CONFIG.FightDurationMax)
+    CONFIG.HelpAskGiveUpDist = math.max(CONFIG.HelpAskGiveUpDist, CONFIG.HelpAskDist * 2)
 end
 loadSettings()
 
@@ -1162,6 +1205,40 @@ local function charAlive(ch)
     return true
 end
 
+--- Tira o NPC do congelamento por significância (LOD de IA nativo: tag H13.Perf.Frozen, ticks de
+--- ator/movimento/controller desligados longe e fora da vista; MoveTo falha ou não anda).
+--- Verificado ao vivo 2026-11-29: as regras são instâncias por ator (em /Engine/Transient, endereços
+--- diferentes por civil); desligar NeroSignificanceRuleCiviliansFreeze + H13SignificanceRuleMovement
+--- deste ator e religar o tick fez o MoveToLocation passar de 0 (Failed) a 2 e o civil andar.
+local function keepAwake(ch)
+    if not alive(ch) then return 0 end
+    local cls = native("/Script/H13SignificanceSystem.H13SignificanceComponent")
+    if not cls then return 0 end
+    local n = 0
+    pcall(function()
+        local sc = ch:GetComponentByClass(cls)
+        if not valid(sc) then return end
+        local arr = sc.SignificanceComponentData
+        for k = 1, #arr do
+            local rules = arr[k].Config.SignificanceRules
+            for j = 1, #rules do
+                local r = rules[j]
+                if valid(r) then
+                    local cn = r:GetClass():GetFName():ToString()
+                    if cn:find("Freeze", 1, true) or cn:find("RuleMovement", 1, true) then
+                        r.bDisableRule = true
+                        n = n + 1
+                    end
+                end
+            end
+        end
+    end)
+    pcall(function() ch:SetActorTickEnabled(true) end)
+    pcall(function() local m = ch.CharacterMovement; if valid(m) then m:SetComponentTickEnabled(true) end end)
+    pcall(function() local c = ch.Controller; if valid(c) then c:SetActorTickEnabled(true) end end)
+    return n
+end
+
 local function pauseBrain(ch, paused)
     local c = controllerOf(ch)
     if not c then return false end
@@ -1333,6 +1410,20 @@ end
 
 -- Ponto fora da vista a [minD, maxD] do centro, no navmesh, quase no mesmo nível. Até
 -- SpawnAttempts tentativas (atrás da câmera primeiro). nil se nada servir (o evento é pulado).
+-- Há caminho completo no navmesh de a até b? (FindPathToLocationSynchronously, como o MafiaPolice;
+-- o UNavigationPath devolvido é usado na hora e não é guardado.)
+local function pathOk(a, b)
+    local nav, w = native("/Script/NavigationSystem.Default__NavigationSystemV1"), world()
+    if not (nav and valid(w) and a and b) then return false end
+    local ok, good = pcall(function()
+        local path = nav:FindPathToLocationSynchronously(w, { X = a.X, Y = a.Y, Z = a.Z }, { X = b.X, Y = b.Y, Z = b.Z }, nil, nil)
+        if not valid(path) then return false end
+        if path:IsPartial() then return false end
+        return #path.PathPoints >= 2
+    end)
+    return ok and good == true
+end
+
 local function spawnPoint(center, minD, maxD, cam, allowInView)
     for i = 1, CONFIG.SpawnAttempts do
         local yaw = cam and cam.yaw or (math.random() * math.pi * 2)
@@ -1342,7 +1433,8 @@ local function spawnPoint(center, minD, maxD, cam, allowInView)
         local snapped = projectToNav(raw)
         if snapped and dist2(snapped, raw) <= CONFIG.NavSnapMax
             and math.abs(snapped.Z - center.Z) <= CONFIG.SpawnMaxDz
-            and (allowInView or not cam or Logic.outOfView(cam.fwd, cam.loc, snapped, CONFIG)) then
+            and (allowInView or not cam or Logic.outOfView(cam.fwd, cam.loc, snapped, CONFIG))
+            and (not S.reachTarget or pathOk(snapped, S.reachTarget)) then
             return snapped
         end
     end
@@ -1429,7 +1521,23 @@ local function setObjective(title, sub)
     if fresh then toast(title .. ((sub and sub ~= "") and (" · " .. sub) or ""), "info") end
 end
 
+--- Destino nativo (marcador 3D com distância + GPS) no local do evento, via
+--- MafiaUI.SetDestination. Segue ev.mapLoc (o mesmo ponto do mapa: local do roubo/loja,
+--- destino da escolta, vítima no "Devolver"). Idempotente; o MafiaUI só recria com > 3 m.
+local function syncDestination(ev)
+    local u = ui()
+    local loc = CONFIG.NativeDestination and ev and ev.mapLoc or nil
+    if loc and u and type(u.SetDestination) == "function" then
+        local ok, r = pcall(u.SetDestination, OWNER, loc, ev.mapName)
+        S.destinationOwned = (ok and r == true) or S.destinationOwned
+        return
+    end
+    if S.destinationOwned and u and type(u.ClearDestination) == "function" then pcall(u.ClearDestination, OWNER) end
+    S.destinationOwned = false
+end
+
 local function clearObjective()
+    syncDestination(nil)
     if S.objective == nil and not S.objectiveOwned then return end
     S.objective = nil
     local u = ui()
@@ -1580,11 +1688,13 @@ local function updateSpawns(ev)
                 rec.addr, rec.phase = addrOf(inst), "live"
                 -- endereço reaproveitado: marcas antigas de morte/ameaça não valem para o novo ator
                 if rec.addr then S.deadCivs[rec.addr] = nil; S.threatened[rec.addr] = nil end
+                if rec.kind ~= "car" then rec.awake = keepAwake(inst) end
                 if rec.hold then rec.paused = pauseBrain(inst, true) end
                 if rec.yaw and rec.kind ~= "car" then faceYaw(inst, rec.yaw) end
                 ev.live = ev.live or {}
                 if rec.addr then ev.live[rec.addr] = inst end
-                dbg("ator pronto: " .. rec.role .. " " .. fullName(inst))
+                dbg("ator pronto: " .. rec.role .. " " .. fullName(inst) .. " (regras de congelamento desligadas: " .. tostring(rec.awake or 0) .. ")")
+                ready = ready + 1 -- pronto neste mesmo tick também conta (senão: spawn_failed falso)
             elseif gone or S.clock - rec.at > CONFIG.SpawnTimeoutSec then
                 rec.phase = "failed"
                 destroySpawners(rec.spawnerTag) -- cancela pendência; instância tardia não fica solta
@@ -1971,10 +2081,15 @@ HANDLERS.ambush_foot = {
         updateSpawns(ev)
         if st == "approach" then
             local provoked, nearest = ambushProvoked(ev, ctx)
-            if provoked or nearest < CONFIG.AmbushWarnDist or S.clock - ev.approachAt > 60 then
+            if provoked or nearest < CONFIG.AmbushWarnDist then
                 ambushWarn(ev, ctx)
                 fire(ev, provoked and "provoked" or "near")
                 if provoked then ambushEngage(ev, ctx) end
+                return
+            end
+            ev.stuck = ev.stuck or {}
+            if Logic.stuckTimer(ev.stuck, nearest, dt, CONFIG, ctx.ploc) or S.clock - ev.approachAt > CONFIG.AmbushApproachMaxSec then
+                endEvent("unreachable") -- nunca chegaram: sem aviso de longe, somem fora da vista
                 return
             end
             ev.anchor = ev.site
@@ -2439,6 +2554,7 @@ HANDLERS.fight = {
         end
         ev.hp = { 100, 100 }
         ev.duration = CONFIG.FightDurationMin + math.random() * (CONFIG.FightDurationMax - CONFIG.FightDurationMin)
+        ev.dmgScale = Logic.fightDamageScale(ev.duration, CONFIG)
         ev.mapName = variantTitle("fight")
         ev.mapDesc = T("Uma roda de briga na rua.", "A fistfight in the street.")
         return true
@@ -2511,8 +2627,8 @@ HANDLERS.fight = {
                 ev.react = nil
                 local def = (r.def == 1) and f1 or f2
                 local a = actorOf(ev, def)
-                if a then playMontage(a, (r.dmg >= 15) and "heavy" or "hit") end
-                if r.voiceDefender then speak(ev, def, (r.dmg >= 15) and "fight_hit_heavy" or "fight_hit") end
+                if a then playMontage(a, (r.dmg >= 15 * (ev.dmgScale or 1)) and "heavy" or "hit") end
+                if r.voiceDefender then speak(ev, def, (r.dmg >= 15 * (ev.dmgScale or 1)) and "fight_hit_heavy" or "fight_hit") end
             end
             local loser = Logic.fightLoser(ev.hp[1], ev.hp[2], t, ev.duration)
             if loser and not ev.react then
@@ -2537,7 +2653,8 @@ HANDLERS.fight = {
                 if ev.hp[att] < ev.hp[3 - att] and math.random() < 0.3 then att = 3 - att end
                 local def = 3 - att
                 local before = ev.hp[def]
-                ev.hp[def] = Logic.fightHit(ev.hp[def], math.random(), CONFIG)
+                ev.hp[def] = Logic.fightHit(ev.hp[def], math.random(), CONFIG, ev.dmgScale,
+                    (t < CONFIG.FightDurationMin) and 5 or 0) -- nocaute nunca antes do mínimo
                 local aa, da = actorOf(ev, (att == 1) and f1 or f2), actorOf(ev, (def == 1) and f1 or f2)
                 local al, dl = aa and locOf(aa), da and locOf(da)
                 if aa and al and dl then faceYaw(aa, yawTo(al, dl)); faceYaw(da, yawTo(dl, al)) end
@@ -2546,7 +2663,7 @@ HANDLERS.fight = {
                 -- um golpe, uma voz: esforço de quem bate ou dor de quem apanha (ritmo global)
                 local voiceDefender = math.random() < 0.5
                 if not voiceDefender then
-                    speak(ev, (att == 1) and f1 or f2, (dmg >= 15) and "fight_exert_heavy" or "fight_exert")
+                    speak(ev, (att == 1) and f1 or f2, (dmg >= 15 * (ev.dmgScale or 1)) and "fight_exert_heavy" or "fight_exert")
                 end
                 ev.react = { at = S.clock + CONFIG.FightReactDelay, def = def, dmg = dmg, voiceDefender = voiceDefender }
                 ev.nextHit = S.clock + Logic.fightInterval(math.random(), CONFIG)
@@ -2612,6 +2729,8 @@ local function helpCommon(ev, ctx)
             fire(ev, "reached")
             return true
         end
+        ev.stuck = ev.stuck or {}
+        if Logic.stuckTimer(ev.stuck, d, CONFIG.TickMs / 1000, CONFIG, ctx.ploc) then endEvent("unreachable"); return true end
         if S.clock - ev.approachAt > CONFIG.HelpApproachSec or (not ctx.onFoot and ctx.kmh > 20) then
             fire(ev, "ignored")
             endEvent("ignored")
@@ -2633,7 +2752,7 @@ local function helpCommon(ev, ctx)
             fire(ev, "accepted")
             return false -- a variante trata o aceite neste mesmo tick
         end
-        if S.clock - ev.phaseAt > CONFIG.HelpAskSec or d > 3000 then
+        if S.clock - ev.phaseAt > CONFIG.HelpAskSec or d > CONFIG.HelpAskGiveUpDist then
             fire(ev, "ignored")
             endEvent("ignored", { msg = T("Melhor não se meter.", "Best not to get involved.") })
         end
@@ -2646,7 +2765,20 @@ end
 local function followPlayer(ev, ctx)
     local client = ev.roles.client
     local cl = recLoc(ev, client)
-    if cl and dist2(cl, ctx.ploc) > CONFIG.EscortFollowDist then order(ev, client, ctx.ploc, CONFIG.EscortFollowDist * 0.6) end
+    if not cl then return nil end
+    local d = dist2(cl, ctx.ploc)
+    -- Corre quando o jogador se afasta e volta a andar perto dele (MaxWalkSpeed, como no
+    -- MafiaAllies; o civil anda a ~150 por padrão e ficava para trás).
+    local want = d > CONFIG.EscortRunDist and CONFIG.EscortRunSpeed or CONFIG.EscortWalkSpeed
+    if client.speedSet ~= want then
+        local a = actorOf(ev, client)
+        local ok, cm = pcall(function() return a and a.CharacterMovement end)
+        if ok and valid(cm) then
+            local okW = pcall(function() cm.MaxWalkSpeed = want end)
+            if okW then client.speedSet = want end
+        end
+    end
+    if d > CONFIG.EscortFollowDist then order(ev, client, ctx.ploc, CONFIG.EscortFollowDist * 0.6) end
     return cl
 end
 
@@ -2684,6 +2816,11 @@ local function escortStep(ev, ctx, dt, trap)
         end
     end
     ev.anchor = cl
+    ev.followStuck = ev.followStuck or {}
+    if cl and Logic.stuckTimer(ev.followStuck, dist2(cl, ctx.ploc), dt, CONFIG, ctx.ploc) then
+        endEvent("unreachable", { msg = T("Ela não conseguiu acompanhar você.", "She couldn't keep up with you.") })
+        return
+    end
     local dd = cl and dist2(cl, ev.dest) or math.huge
     setObjective(T("Escolte até o destino", "Escort to the destination"), string.format("%d m", math.floor(dd / 1000 + 0.5) * 10))
     local arrived = dd < CONFIG.EscortArriveDist and dist2(ctx.ploc, ev.dest) < CONFIG.EscortArriveDist * 2
@@ -2787,6 +2924,16 @@ HANDLERS.help_shop = {
                     fleeing = rec.fleeing == true and not rec.engaged, dist = l and dist2(l, ev.shopSite) or math.huge }
             end
             local left = Logic.shopThugsLeft(thugs, CONFIG)
+            local nearestE = math.huge
+            for i, rec in ipairs(recsOf(ev, "hostile")) do
+                local t = thugs[i]
+                if t and t.alive and t.engaged and rec.lastLoc then nearestE = math.min(nearestE, dist2(rec.lastLoc, ctx.ploc)) end
+            end
+            ev.clearStuck = ev.clearStuck or {}
+            if left > 0 and nearestE < math.huge and Logic.stuckTimer(ev.clearStuck, nearestE, dt, CONFIG, ctx.ploc) then
+                endEvent("unreachable", { msg = T("Os capangas desistiram e foram embora.", "The thugs gave up and left.") })
+                return
+            end
             setObjective(variantTitle("help_shop"), string.format(T("%d capanga(s)", "%d thug(s)"), left))
             if left == 0 then
                 fire(ev, "cleared")
@@ -2865,7 +3012,11 @@ local function playerCtx(p)
     local ploc = locOf(p)
     if not ploc then return nil end
     local pv = playerVehicle(p)
-    return { p = p, ploc = ploc, pv = pv, onFoot = pv == nil, kmh = pv and speedKmh(pv) or 0, cam = camera() }
+    local cam = camera()
+    -- Câmera com posição absurda (visto ao vivo 2026-11-29: Z = -6,8e9 com o jogador como view
+    -- target): o teste de "fora da vista" falhava em todo ponto. Mede a vista a partir do jogador.
+    if cam and dist3(cam.loc, ploc) > 5000 then cam.loc = vec(ploc) end
+    return { p = p, ploc = ploc, pv = pv, onFoot = pv == nil, kmh = pv and speedKmh(pv) or 0, cam = cam }
 end
 
 local function worldHour()
@@ -2922,6 +3073,11 @@ local function director(ctx)
     local r = math.random()
     if r >= p then dbg(string.format("diretor: sem evento (intervalo %.0f s, p=%.2f, r=%.2f)", since, p, r)); return end
     if Logic.siteBlocked(S.sites, ctx.ploc, S.clock, CONFIG) then dbg("diretor: perto de um local recente"); return end
+    local navLoc = projectToNav(ctx.ploc)
+    if not navLoc or math.abs(navLoc.Z - ctx.ploc.Z) > CONFIG.PlayerNavMaxDz then
+        dbg("diretor: jogador fora do navmesh (interior/telhado?)")
+        return
+    end
     local weights = Logic.typeWeights({
         hour = worldHour(), onFoot = ctx.onFoot, kmh = ctx.kmh, lastType = S.lastType,
         ambushPenalty = S.ambushPenalty, ambushBias = S.clock < S.ambushBiasUntil,
@@ -2933,8 +3089,10 @@ local function director(ctx)
         local v = Logic.pickVariant(kind, { history = S.history, trail = trail, now = S.clock, lastTrapAt = S.lastTrapAt },
             CONFIG, math.random(), math.random())
         if v then
+            S.reachTarget = CONFIG.RequireReachable and navLoc or nil
             local okS, whyS = startEvent(v, ctx, false)
             if not okS and v == "ambush_car" then okS, whyS = startEvent("ambush_foot", ctx, false) end
+            S.reachTarget = nil
             dbg(string.format("diretor: tipo %s, variante %s -> %s", kind, v, okS and "iniciado" or ("pulado: " .. tostring(whyS))))
             if okS then return end
             return -- sem ponto/spawner: tenta de novo na próxima verificação
@@ -3057,6 +3215,8 @@ end
 
 local function registerMenu() return false end -- (definida abaixo)
 
+local force -- definida mais abaixo (API); o tick executa o disparo pedido pelo menu F12
+
 local function tick()
     local w = world()
     if not valid(w) then S.lastReal = nil; return end
@@ -3102,8 +3262,20 @@ local function tick()
     Logic.threatDecay(S.threat, S.clock, CONFIG)
     updateLeftovers(ctx)
 
+    -- Disparo pedido pelo F12: o menu pausa o jogo, então ele espera o menu fechar.
+    if S.pendingForce and not menuOpen() and not confirmOpen() then
+        local v = S.pendingForce
+        S.pendingForce = nil
+        local ok, why = force(v)
+        if not ok then
+            toast(T("Não foi possível iniciar o evento: ", "Could not start the event: ") .. tostring(why), "warn")
+        end
+        return
+    end
+
     if S.ev then
         stepEvent(ctx, dt)
+        if S.ev then syncDestination(S.ev) end
     elseif S.clock >= S.nextDirectorAt then
         S.nextDirectorAt = S.clock + CONFIG.DirectorSec
         director(ctx)
@@ -3116,14 +3288,15 @@ end
 --- Dispara uma variante agora, sem os portões de ritmo (só os de segurança).
 ---@param variant string ambush_foot|ambush_car|rob_street|rob_shop|fight|help_shop|help_escort|help_trap
 ---@return boolean ok, string|nil motivo
-local function force(variant)
+force = function(variant)
     if not TYPE_OF[variant] then return false, "variante desconhecida: " .. tostring(variant) end
-    if not S.enabled then return false, "desligado" end
+    local function refuse(why) log("Force(" .. variant .. ") recusado: " .. why); return false, why end
+    if not S.enabled then return refuse(T("módulo desligado", "module disabled")) end
     local p = player()
-    if not alive(p) then return false, "sem jogador" end
-    if gamePaused() then return false, "jogo pausado" end
-    if context().mission then return false, "missão ativa" end
-    if cinematic() then return false, "cinemática" end
+    if not alive(p) then return refuse(T("sem jogador", "no player")) end
+    if gamePaused() then return refuse(T("jogo pausado", "game paused")) end
+    if context().mission then return refuse(T("missão ativa", "mission active")) end
+    if cinematic() then return refuse(T("cinemática", "cutscene")) end
     if not S.worldKey then S.worldKey, S.worldAt = worldKeyOf(world()), S.clock end
     if S.ev then endEvent("aborted:forçado") end
     if not S.assets.done then pcall(preloadAssets) end
@@ -3171,6 +3344,8 @@ end
 local function onKey(name)
     if name ~= "e" or not S.enabled or not S.ev or not S.prompt then return false end
     if menuOpen() or confirmOpen() or looting() then return false end
+    -- E troca de aba no menu de pausa do jogo: não consumir o prompt com o jogo pausado.
+    if gamePaused() then return false end
     local ev, k = S.ev, S.prompt
     if k == "listen" then ev.accepted = true
     elseif k == "pickup" then ev.picked = true
@@ -3212,7 +3387,12 @@ registerMenu = function()
         -- Ação: o menu só tem bool/choice; ligar dispara e o valor volta a "não".
         options[#options + 1] = { id = "force_" .. v, name = labels[v], kind = "bool",
             get = function() return false end,
-            set = function(on) if on == true then force(v) end end }
+            set = function(on)
+                if on ~= true then return end
+                -- O F12 pausa o jogo: o tick dispara assim que o menu fechar.
+                S.pendingForce = v
+                toast(T("Evento começa ao fechar o menu.", "The event starts when you close the menu."), "info")
+            end }
     end
     options[#options + 1] = { id = "end_event", name = T("Encerrar evento", "End event"), kind = "bool",
         get = function() return false end,

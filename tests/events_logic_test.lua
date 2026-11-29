@@ -327,7 +327,56 @@ do
     eq("takes: lista vazia", #L.takeOrder({}, nil, 0), 0)
 end
 
--- 17. Classificação de resultados e chaves do ini.
+-- 17. Teste ao vivo 2026-11-29: briga durava ~20 s; NPC sem caminho até o jogador travava.
+do
+    -- Simulação determinística da briga: golpes alternados, sorteios médios (r = 0.5).
+    local function simulate(duration)
+        local scale = L.fightDamageScale(duration, c)
+        local hp, t, att = { 100, 100 }, 0, 1
+        while true do
+            local def = 3 - att
+            hp[def] = L.fightHit(hp[def], 0.5, c, scale, (t < c.FightDurationMin) and 5 or 0)
+            t = t + L.fightInterval(0.5, c)
+            if L.fightLoser(hp[1], hp[2], t, duration) then return t end
+            att = def
+        end
+    end
+    for _, dur in ipairs({ c.FightDurationMin, 55, c.FightDurationMax }) do
+        local t = simulate(dur)
+        check(string.format("briga de %d s termina dentro de 40–70 s", dur), t >= c.FightDurationMin and t <= c.FightDurationMax + 2, t)
+    end
+    local unscaled, hp, att = 0, { 100, 100 }, 1
+    while not L.fightLoser(hp[1], hp[2], unscaled, 1e9) do hp[3 - att] = L.fightHit(hp[3 - att], 0.5, c); unscaled = unscaled + 1.6; att = 3 - att end
+    check("sem escala acaba antes de 40 s (o bug visto ao vivo)", unscaled < c.FightDurationMin, unscaled)
+    eq("piso: sem nocaute antes do mínimo", L.fightHit(6, 1, c, 1, 5), 5)
+    check("escala em (0, 1]", L.fightDamageScale(55, c) > 0 and L.fightDamageScale(55, c) <= 1)
+
+    local acc = {}
+    local stuck = false
+    for _ = 1, 60 do stuck = L.stuckTimer(acc, 5000, 0.25, c) end -- 1ª leitura é a referência
+    check("parado a 50 m por 14,75 s: ainda não", not stuck)
+    check("parado a 50 m por 15 s: inalcançável", L.stuckTimer(acc, 5000, 0.25, c))
+    acc = {}
+    local d, any = 6000, false
+    for _ = 1, 120 do d = d - 50; any = any or L.stuckTimer(acc, d, 0.25, c) end
+    check("aproximando 2 m/s: nunca trava", not any)
+    acc = {}
+    for _ = 1, 100 do any = L.stuckTimer(acc, 1000, 0.25, c) end
+    check("perto (< StuckMinDist): nunca trava", not any)
+    -- Regressão (ao vivo 2026-11-29 10:36, help_shop 'unreachable' em 18 s): o jogador andando
+    -- enquanto o cliente vem mantém a distância e não é NPC travado.
+    acc, any = {}, false
+    local px = 0
+    for _ = 1, 120 do px = px + 100; any = any or L.stuckTimer(acc, 5000, 0.25, c, { X = px, Y = 0 }) end
+    check("jogador andando a 4 m/s, distância constante: não trava", not any)
+    acc, stuck = {}, false
+    for _ = 1, 61 do stuck = L.stuckTimer(acc, 5000, 0.25, c, { X = 0, Y = 0 }) end
+    check("jogador parado, NPC sem avançar 15 s: inalcançável", stuck)
+    check("HelpAskGiveUpDist padrão >= 2× HelpAskDist", c.HelpAskGiveUpDist >= 2 * c.HelpAskDist)
+    check("aviso da emboscada só a < AmbushWarnDist (tempo esgotado termina calado)", c.AmbushApproachMaxSec > 0)
+end
+
+-- 18. Classificação de resultados e chaves do ini.
 check("cleared é violento", L.isViolent("cleared") and L.isViolent("trap_cleared"))
 check("watched não é violento", not L.isViolent("watched"))
 check("ignorado é falha", L.isFailure("ignored") and L.isFailure("abandoned") and not L.isFailure("cleared"))

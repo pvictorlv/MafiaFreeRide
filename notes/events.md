@@ -4,7 +4,8 @@ Código: `mods/lua/MafiaEvents/Scripts/main.lua` (bundle: `MafiaFreeRide/Scripts
 por `scripts/build-freeride.ps1`). Testes: `tests/events_logic_test.lua` (lógica pura),
 `tests/events_load_test.lua` (carga com stubs). Config: `[events]` do `config.ini`.
 
-**Estado: escrito e testado fora do jogo. Nada aqui foi rodado ao vivo** (o jogo estava fechado).
+**Estado: primeira rodada ao vivo em 2026-11-29** (`production/qa/evidence/events-2026-11-29/results.md`,
+capturas 01–15). Correções da rodada e pendências abaixo, em "Verificado ao vivo".
 A verificação real é a lista do fim deste arquivo.
 
 ## Desenho
@@ -63,6 +64,17 @@ ladrão que some sem morrer conta como fuga, não como morto. Pagamento: sempre 
 - `ClaimsInteract()` — true com prompt E do evento na tela; Economy/Jobs/Bodyshop/CarTheft/loot
   do MCC cedem o E. O próprio E do evento cede para menu, Confirm e saque do MCC.
 
+## Destino nativo (2026-11-29)
+
+`syncDestination(ev)` chama `MafiaUI.SetDestination("MafiaEvents", ev.mapLoc, ev.mapName)` a cada
+tick com evento ativo: o mesmo ponto do ícone de mapa (local do roubo/loja, destino da escolta,
+vítima no "Devolver", briga notada). Sem `mapLoc`, e em toda saída (`clearObjective` em
+`endEvent`/`forgetAll`/`cleanupAll`), `ClearDestination`. Mostra o marcador 3D nativo com
+distância e a rota do GPS; detalhes e ressalvas em `notes/native-hud.md` ("Destino nativo").
+`CONFIG.NativeDestination` (padrão true) desliga. Verificado ao vivo com `mapLoc` injetado numa
+escolta forçada (captura `20-events-destination-wired.png`) e `End` limpando; a escolta completa
+com o cliente seguindo não foi rodada depois da mudança.
+
 ## Montagens escolhidas (todas existem em `extracted/filelists/ALL_assets.txt`)
 
 Carregadas uma vez por caminho completo, conferidas como `UAnimMontage`, fixadas no RootSet; a
@@ -114,6 +126,39 @@ civil; o pedido de ajuda usa paniccower. **Existência conferida na lista de ass
 reprodução não verificada ao vivo** (o conteúdo de cada take, ex. se um "greeting" de inimigo
 soa ameaçador, só se sabe ouvindo).
 
+## Verificado ao vivo (2026-11-29, build 24975580)
+
+- Pré-carga: 7/7 spawners, 70/70 falas, montagens escolhidas como na tabela acima.
+- **Funcionou de ponta a ponta:** briga (assistida e apartada, +22 D), escolta (perseguidores na
+  metade, +59 D), abortos (procurado, troca de mundo, `End`), `Cleanup` (0 atores com tag).
+- **Parcial:** rob_street/rob_shop (aviso, fuga, briga, ignorado; ramo matar/pegar/devolver não
+  rodado), ambush_foot (aproximação com cérebro pausado andando = risco 1 confirmado; aviso,
+  carência, hostil, fuga), help_trap (armadilha, hostil, fuga), help_shop (até `clearing`).
+  ambush_car rodou só o reserva a pé (sem rastro). Legítima defesa: polícia em 0 nos tiroteios.
+- Vozes: 27 `PostEventAtLocation` com playing id não zero, 0 falhas. **Ninguém ouviu.**
+- Corrigido pelo testador: contagem de spawns no mesmo tick (todo evento dava `spawn_failed`),
+  NPCs congelados pelo LOD de significância (`keepAwake` desliga as regras Freeze/Movement do
+  ator), câmera com posição absurda (vista medida do jogador), E com o jogo pausado, leque de 12
+  tentativas.
+- Corrigido depois da rodada (offline; falta rever ao vivo):
+  1. Jogador dentro de casa: o diretor não começa se o jogador não projeta no navmesh (desnível >
+     2 m) e exige caminho completo (`FindPathToLocationSynchronously`, não parcial) do ponto de
+     spawn até o jogador. Durante o evento, NPC que não se aproxima 2 m em 15 s (a mais de 15 m)
+     encerra calado como `unreachable`: emboscada na aproximação, cliente vindo pedir ajuda,
+     cliente da escolta, capanga engajado da loja (antes ficava preso em `clearing`). `Force` não
+     exige caminho (o testador força eventos de propósito).
+  2. Briga acabava em ~20 s: dano escalado pela duração sorteada (`Logic.fightDamageScale`) e sem
+     nocaute antes de `FightDurationMin` (HP com piso 5). Simulação: 40/55/70 s.
+  3. Pedido de ajuda desistia a 30 m fixo: `HelpAskGiveUpDist` (padrão 50 m, mínimo 2× HelpAskDist).
+  4. Emboscada avisava de 55 m no tempo esgotado: agora o aviso só sai a < `AmbushWarnDist` (ou
+     provocado); sem chegar em `AmbushApproachMaxSec` (90 s) ou travada, termina calada.
+  5. Civil morto por NPC no help_shop: o evento não manda bandido atacar civil (só
+     `SetAgentToFullyAwareForTarget(jogador)`); a facção 5 do jogo pode atacar civis ou foi fogo
+     cruzado com o jogador dentro da casa. `civilian_killed` veio com `byPlayer = false`: a polícia
+     ignorou e o MafiaEvents não conta combate nem culpa. Causa exata não isolada.
+- Pendente ao vivo: ramos com morte (carteira, pegar/devolver, trap_cleared, pagamento da loja),
+  espanto da briga por tiro, emboscada de carro de verdade, vozes ouvidas.
+
 ## Verificado x não verificado
 
 Verificado (por outros mods, ao vivo): spawners Bandit e Townsfolk Regular, `SpawnAsynchronous`
@@ -123,7 +168,7 @@ Verificado (por outros mods, ao vivo): spawners Bandit e Townsfolk Regular, `Spa
 (MafiaPolice), `K2_ProjectPointToNavigation`, `GetAllActorsWithTag`.
 
 **Não verificado neste mod** (riscos para o teste ao vivo):
-1. Bandido pausado obedece `MoveToLocation` (brief diz que sim) e não atira antes da carência.
+1. ~~Bandido pausado obedece `MoveToLocation`~~ confirmado ao vivo; não atirou antes da carência.
 2. Spawner `Townsfolk_Merchant_Male` (usado pelo MafiaPedestrians; reserva: Regular_Male) e
    `BP_Spawner_Vehicle_EckhartSolitaire` (MafiaTraffic) com equipe Bandit sentada.
 3. Saída animada com o cérebro pausado; se travar, a ejeção (carro parado) cobre.
@@ -141,7 +186,7 @@ Fora do escopo (decisão do brief): entrar no roubo, carro roubado, apostas na b
 
 ## Testes fora do jogo (lupa 2.8 / Lua 5.4, `python -I` com `lupa.lua54`)
 
-- `tests/events_logic_test.lua`: 166/166. `tests/events_load_test.lua`: 41/41.
+- `tests/events_logic_test.lua`: 178/178. `tests/events_load_test.lua`: 41/41.
 - `load()` do main.lua em Lua 5.4: OK; `parsecheck.py` (luaparser): OK; varredura de globais
   com escopo (luaparser): nenhuma global indefinida.
 - `tests/i18n_pairs_check.py`: nenhum conflito do MafiaEvents.

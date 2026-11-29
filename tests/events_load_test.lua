@@ -74,6 +74,7 @@ for _, v in ipairs(E.Variants) do if not (ids["force_" .. v] and ids["force_" ..
 check("8 ações de disparo que sempre leem falso", forceAll and #E.Variants == 8)
 check("opções por tipo + vozes + encerrar", ids.enable_ambush and ids.enable_robbery and ids.enable_fight and ids.enable_help and ids.voices and ids.end_event)
 check("vozes ligadas por padrão", C.Voices == true)
+check("destino nativo (MafiaUI.SetDestination) ligado por padrão", C.NativeDestination == true)
 check("ouvintes do barramento", listeners.shots_fired and listeners.civilian_killed and listeners.civilian_threatened
     and listeners.vehicle_sold and listeners.job_completed)
 check("nenhuma tecla nem loop em TEST_MODE", #binds == 0 and loops == 0)
