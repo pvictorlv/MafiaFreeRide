@@ -161,11 +161,45 @@ local CONFIG = {
             promptRadius = 1200, storeRadius = 2500,
         },
         {
-            -- Loja do Pasquale (ícone The_Fence no mapa): COORDENADAS DESCONHECIDAS. Calibrar ao
-            -- vivo com MafiaGarage.MarkHere("pasquali_store") e colar pos/spawn aqui; enabled = true.
+            -- Loja do Pasquale (ícone The_Fence no mapa): medido ao vivo (2026-11-29) com o jogador em
+            -- frente à garagem; pos = spawn, como pedido pelo usuário (Z = pés + folga).
             id = "pasquali_store", name = T("Garagem da loja do Pasquale", "Pasquale's Store Garage"),
-            enabled = false, verified = false,
-            pos = nil, spawn = nil,
+            enabled = true, verified = true,
+            pos = { X = 1692, Y = -104148, Z = 12610 },
+            spawn = { X = 1692, Y = -104148, Z = 12550, Yaw = -5 },
+            promptRadius = 1200, storeRadius = 2500,
+        },
+        {
+            -- Porto Almaro: pedido do usuário e medido ao vivo (2026-11-29) com o jogador em frente
+            -- à garagem; pos = spawn (Z = pés + folga). Com o jogador no ponto, o carro sai ao lado.
+            id = "porto_almaro", name = T("Garagem de Porto Almaro", "Porto Almaro Garage"),
+            enabled = true, verified = true,
+            pos = { X = -26681, Y = 129892, Z = 2001 },
+            spawn = { X = -26681, Y = 129892, Z = 1940, Yaw = 143 },
+            promptRadius = 1200, storeRadius = 2500,
+        },
+        {
+            -- L'Antica Riva: pedido do usuário e medido ao vivo (2026-11-29), mesmo critério.
+            id = "antica_riva", name = T("Garagem de L'Antica Riva", "L'Antica Riva Garage"),
+            enabled = true, verified = true,
+            pos = { X = 150612, Y = 108676, Z = 9986 },
+            spawn = { X = 150612, Y = 108676, Z = 9925, Yaw = 80 },
+            promptRadius = 1200, storeRadius = 2500,
+        },
+        {
+            -- Fontanella: pedido do usuário e medido ao vivo (2026-11-29), mesmo critério.
+            id = "fontanella", name = T("Garagem de Fontanella", "Fontanella Garage"),
+            enabled = true, verified = true,
+            pos = { X = -78852, Y = -144817, Z = 18695 },
+            spawn = { X = -78852, Y = -144817, Z = 18635, Yaw = 149 },
+            promptRadius = 1200, storeRadius = 2500,
+        },
+        {
+            -- Collezolfo: pedido do usuário e medido ao vivo (2026-11-29), mesmo critério.
+            id = "collezolfo", name = T("Garagem de Collezolfo", "Collezolfo Garage"),
+            enabled = true, verified = true,
+            pos = { X = -186504, Y = -40708, Z = 12675 },
+            spawn = { X = -186504, Y = -40708, Z = 12615, Yaw = 24 },
             promptRadius = 1200, storeRadius = 2500,
         },
     },
@@ -1625,8 +1659,13 @@ end
 
 -- Ponto livre perto da saída da garagem (desloca ao longo da rua se houver veículo)
 local function freeSpawnPoint(base, set)
+    -- O jogador também ocupa a vaga: na Torrisi e na loja do Pasquale o ponto de saída é o próprio
+    -- ponto do aviso, e ao vivo (2026-11-29) o carro nasceu em cima dele e o empurrou para dentro
+    -- da garagem.
+    local pawn = getPlayer()
+    local pl = pawn and loc(pawn) or nil
     for _, p in ipairs(L.spawnCandidates(base, CONFIG.SPAWN_OFFSETS)) do
-        local busy = false
+        local busy = pl ~= nil and dist(pl, p) < CONFIG.SPAWN_CLEARANCE
         for _, a in pairs(set) do
             -- a prévia do seletor (ou um ator morrendo) não ocupa a vaga: some antes da retirada
             if not beingDestroyed(a) and not hasTag(a, CONFIG.PREVIEW_TAG) then

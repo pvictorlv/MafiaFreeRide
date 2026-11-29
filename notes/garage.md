@@ -203,3 +203,16 @@ outras garagens.
   o pawn (a tela nativa usa um CineCameraActor).
 - Painel antigo: espaço antes da coluna direita (`bonus #2engine 100%`).
 - Testes: `garage_logic.lua` 90 ok / 0 (16 novos: toque, placa, ficha).
+
+## 2026-11-29 — Pontos medidos ao vivo e ajustes
+
+- Garagens ligadas (`CONFIG.GARAGES`, medidas com o jogador em frente à porta; pos = spawn):
+  Enzo (aviso G + secundária nativa invisível; saída em -166,-56002), Villa Torrisi (38101,41031),
+  loja do Pasquale (1692,-104148), Porto Almaro (-26681,129892), L'Antica Riva (150612,108676),
+  Fontanella (-78852,-144817), Collezolfo (-186504,-40708). Posto do Pasquale: desligado, sem medição.
+- No Enzo a secundária nativa funciona mas não aparece: o aviso da garagem nativa só desenha a ação
+  principal (troca de classe, SwapInteraction e UI_InteractionSwapped não mudaram isso). O aviso G
+  do mod aparece também lá.
+- `freeSpawnPoint` trata o jogador como obstáculo: com pos = spawn, o carro (e a prévia) nascia em
+  cima do jogador e o empurrava para dentro da garagem. Agora sai no próximo deslocamento (7 m).
+- Testado pelo usuário em jogo (guardar, retirar, pontos novos).
