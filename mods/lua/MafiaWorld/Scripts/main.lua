@@ -375,6 +375,44 @@ local function sourcePreset(name)
     return asset(name)
 end
 
+-- Camada Foreground nos presets ORIGINAIS do Free Ride (bug relatado em 28/11: "nuvem marrom"
+-- cobrindo a tela depois de um teleporte pelo mapa). Storm (0.20, HDR_240216_03_M_Storm_FG),
+-- Night (0.05, HDR_Storm_Foreground) e Sunset (0.10) trazem uma textura desenhada na frente da
+-- câmera. O compose() zera isso no slot, mas uma transição feita pelo próprio jogo (teleporte,
+-- respawn) usa os presets originais e o mod só espera ela acabar (tick: "Transição que não é do
+-- mod"). Enquanto o mod segura o céu, a opacidade desses presets fica em 0; volta no release.
+-- Só a opacidade: anular a textura (ImageForeground) soltaria a referência e o GC poderia
+-- coletá-la, e restaurar um ponteiro morto derruba o jogo.
+local FOREGROUND_PRESETS = { "Night", "Sunrise", "Day", "Sunset", "Storm" }
+-- Originais em _G: capturados UMA vez por processo, antes da primeira escrita (sobrevivem a dofile).
+_G.MafiaWorld_fgOrig = rawget(_G, "MafiaWorld_fgOrig") or {}
+local fgOrig = _G.MafiaWorld_fgOrig
+
+local function neutralizeForeground()
+    for _, name in ipairs(FOREGROUND_PRESETS) do
+        local p = asset(name)
+        if p then
+            local ok, cur = pcall(function() return p.Parameters.Weather.ForegroundOpacity end)
+            if ok and type(cur) == "number" then
+                if fgOrig[name] == nil then fgOrig[name] = cur end
+                if cur ~= 0 then
+                    local okW = pcall(function() p.Parameters.Weather.ForegroundOpacity = 0 end)
+                    if not okW then log("ERRO zerando Foreground de " .. name) end
+                end
+            end
+        end
+    end
+end
+
+local function restoreForeground()
+    for _, name in ipairs(FOREGROUND_PRESETS) do
+        local orig, p = fgOrig[name], assets[name]
+        if orig ~= nil and orig ~= 0 and valid(p) then
+            pcall(function() p.Parameters.Weather.ForegroundOpacity = orig end)
+        end
+    end
+end
+
 ---------------------------------------------------------------------------
 -- Campos numéricos de FNeroTimeOfDayParameters (gerado do SDK, Nero.hpp; f=float, i=int32).
 -- Booleanos e texturas vêm por cópia de struct do preset dominante.
@@ -596,6 +634,7 @@ local function compose(h)
     local slot = asset(SLOT_TARGET)
     if not (vA and vB and vStorm and vFog and dominant and storm and fogSrc and slot) then return false end
     backupOf(SLOT_TARGET); backupOf(SLOT_SOURCE) -- garante as cópias antes da 1ª escrita
+    neutralizeForeground() -- transições do próprio jogo também sem a camada na câmera
 
     local vals = {}
     for _, f in ipairs(FIELDS) do vals[f.key] = lerp(vA[f.key], vB[f.key], t) end
@@ -745,6 +784,7 @@ end
 
 -- Devolve os slots ao original (o céu na tela não muda; só os presets do relógio de sol).
 local function restoreSlots()
+    restoreForeground() -- missões voltam a ter a camada Foreground original
     if not S.holding then return end
     for _, name in ipairs({ SLOT_TARGET, SLOT_SOURCE }) do
         local b, slot = backup[name], assets[name]
@@ -1482,9 +1522,24 @@ local function tick()
         return valid(tl) and tl:IsPlaying()
     end)
     if okP and playing and t > S.ourEndAt + 0.5 then
+        -- Uma linha por transição externa: qual preset o jogo pôs e se a camada Foreground
+        -- (a "nuvem" na câmera) está na tela. Evidência para o bug do teleporte pelo mapa.
+        if not S.extTransitionLogged then
+            S.extTransitionLogged = true
+            local fgOp, fgImg = "?", "?"
+            pcall(function()
+                local w = a.ParametersCurrent.Weather
+                fgOp = string.format("%.2f", w.ForegroundOpacity)
+                local img = w.ImageForeground
+                fgImg = valid(img) and img:GetFName():ToString() or "nil"
+            end)
+            log(string.format("transição do jogo em andamento: preset %s, Foreground %s (%s); aguardando",
+                tostring(presetNameFromPath(currentPresetPath(a))), fgOp, fgImg))
+        end
         S.nextSegmentAt = t + 1
         return
     end
+    S.extTransitionLogged = nil
     local curPath = currentPresetPath(a)
     if S.applied and curPath and curPath ~= SLOT_TARGET_PATH then
         syncFromSky(a, curPath) -- alguém trocou o céu: o relógio segue da hora escolhida

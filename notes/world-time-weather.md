@@ -358,3 +358,36 @@ Pedido: "podia ligar as luzes das casas também, fica tudo apagado. rua etc"
   luzes e 29 atores de estado de luz; no restart, com as células carregadas, a varredura achou
   75 luzes. Ao entrar na cidade a varredura de 15 s pega o resto. Se o jogo recarregar a célula
   e recriar o ator, ele é re-escaneado e reaplicado.
+
+## 2026-11-28 — "nuvem marrom" na câmera depois de teleporte pelo mapa
+
+- Relato: tela inteira coberta por névoa marrom/cinza que gira com a câmera, às vezes escondendo
+  o jogador; aparece depois de um **teleporte pelo mapa** e some sozinha em ~1 min. Duas
+  ocorrências por volta das 17h do jogo, céu nublado (cloud 1.00), chuva saindo.
+- Descartado ao vivo: fumaça de explosão (nenhuma no log na 2ª vez), névoa do mod (HeightFog
+  0.020, Second 0.0025, dentro do teto "leve"), câmera dentro do terreno (traces limpos),
+  pós-processo/LocalFogVolume de mod, e 9 Niagaras suspeitos soltos na câmera (poeira de roda/
+  carro, terra, escapamento, fumaça de explosão/motor, NS_Cine_Dust_hanging): nenhum parecido.
+- Lido ao vivo: os presets originais trazem a camada `Weather.ImageForeground` (textura desenhada
+  na frente da câmera): Storm 0.20 `HDR_240216_03_M_Storm_FG`, Night 0.05 `HDR_Storm_Foreground`,
+  Sunset 0.10 (sem textura); Day/Fog/Ash 0. O compose() já zerava isso **no slot**, mas uma
+  transição do próprio jogo (o teleporte) usa os presets originais e o tick só espera
+  (`TimelineTransition:IsPlaying()`), então a camada fica na tela até o mod retomar.
+- **Hipótese (não provada ao vivo):** é essa camada. A prova é a linha de log nova abaixo
+  mostrando `Foreground` > 0 logo depois de um teleporte.
+- Correção: `neutralizeForeground()` (chamado no compose) põe `ForegroundOpacity = 0` em
+  Night/Sunrise/Day/Sunset/Storm enquanto o mod segura o céu; `restoreForeground()` (no
+  `restoreSlots`, ou seja, missão/desligar/Shutdown) devolve os originais, guardados uma vez por
+  processo em `_G.MafiaWorld_fgOrig`. A textura não é anulada (soltar a referência deixaria o GC
+  coletá-la e restaurar um ponteiro morto crasha).
+- Log novo: `transição do jogo em andamento: preset X, Foreground op (img); aguardando`, uma vez
+  por transição externa.
+
+Verificar ao vivo:
+
+1. Teleporte pelo mapa (de preferência ~17h, nublado/chuva). Não deve aparecer a névoa marrom.
+2. No `UE4SS.log`, a linha "transição do jogo em andamento" após o teleporte: `Foreground 0.00`.
+   Se aparecer `Foreground` > 0 com uma textura, a transição usou um preset fora dos cinco
+   (anotar o nome do preset na linha e acrescentá-lo a `FOREGROUND_PRESETS`).
+3. Entrar numa missão: o log diz "pausado: missão/job ativo" e o céu da missão continua normal
+   (opacidades originais devolvidas).
