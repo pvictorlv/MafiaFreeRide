@@ -1127,3 +1127,56 @@ O crash `luaH_getshortstr` -> `convert_struct_to_lua_table` (dump
   - **Não verificado ao vivo:** se a IA do táxi criado por SpawnActor aceita `FollowSplinePath` como
     os carros de spawner. Falha cai nos timeouts existentes (`motorista não sentou`, `parado`).
     Para desligar sem código: `taxi_chance=0`.
+
+## 19. "Seguir a vida": fim do abandono em cascata (2026-11-28, ao vivo)
+
+Pedido do usuário: "deu um puta engarrafamento à toa e tá todo mundo parado sem fazer nada; era pra
+eles tentarem seguir a vida."
+
+### Diagnóstico ao vivo (21:51, praça de San Celeste, 14 carros)
+- 5 de 13 carros em `driving` andando; **8 carros com a tag do tráfego fora de `driving`, todos com o
+  motorista do tráfego vivo e sentado**, sem spline, freio de mão puxado, vários a 7–11 m do jogador.
+- Causa 1: na vista, engarrafado por `JamAnySec + JamVisibleGiveUpSec` (ou ré esgotada, ou preso na boca
+  do trecho estreito), o carro ia para `releaseCar` e virava "abandonado". Abandonado só some a
+  `OrphanDespawnDistance` (300 m) **e** fora da vista; com o jogador por perto, vira barreira fixa. Os de
+  trás travavam, eram abandonados também: cascata.
+- Causa 2 (bug de relógio): `narrowWaitSince` é gravado por `narrowPrepare` em `S.obsClock` (segundos
+  desde a carga), mas `updateCar` comparava com `os.time()`. A espera parecia ter ~1,7e9 s: todo carro
+  na boca da praça, na vista, liberava o lock a cada segundo (72 linhas de log) e era abandonado na hora.
+- Causa 3: em mão única sem largura conhecida (todas as LivingWorld), o desvio só ia para a direita, que
+  na rua estreita é parede; nada contornava um carro parado.
+- Causa 4: civil do MafiaPedestrians parado no eixo da rua, **congelado pelo LOD de IA nativo** (tag
+  `H13.Perf.Frozen`, ~70 m do jogador): `MoveToLocation` aceito, MoveStatus 3, não anda. O carro atrás
+  ficou minutos parado (o desvio não passava: a IA nativa freia para o pedestre mesmo com offset).
+
+### Mudanças (`mods/lua/MafiaTraffic/Scripts/main.lua`)
+- `moveOn(car, vl, t, why)`: substitui os três `releaseCar` de engarrafamento na vista. Zera ré/desvio/
+  espera, alterna entre rota alternativa próxima e retomar a própria rota do ponto atual, dá
+  `GoAroundSec` (12 s) de licença para contornar pela esquerda. Intervalo mínimo `MoveOnMinGapSec` (10 s).
+  Log `seguir a vida: <carro> (<motivo>, <como>, vez N)`.
+- Readoção: `updateReleased` devolve ao tráfego o carro liberado por engarrafamento (ou de motivo
+  desconhecido, versões anteriores) depois de `ReadoptAfterSec` (5 s), se o motorista do tráfego estiver
+  vivo e sentado e o carro não for do jogador/protegido/em roubo. `releaseCar` agora grava
+  `car.releaseReason` e sempre loga `carro liberado: <carro> (<motivo>)`.
+- Relógio do trecho estreito corrigido (`waited` em `S.obsClock`); log do lock limitado a 1 a cada 10 s e
+  só quando havia sentido ativo.
+- Desvio pela esquerda em mão única quando o obstáculo está parado e não vem na contramão (carro parado,
+  pedestre, jogador), ou durante a licença do `moveOn`.
+- `stepAside`: depois da buzina (`PedStepAsideAfterSec` 2,5 s, repete a cada 4 s), civil (classe com
+  "Civilian") parado na pista anda 3,5 m para o lado (`MoveToLocation` no controlador). Se tiver a tag
+  `H13.Perf.Frozen` e estiver a mais de 40 m do jogador, teleporte curto (`K2_TeleportTo`, devolve bool).
+- `JamAnySec` 45 → 20, `JamVisibleGiveUpSec` 45 → 15.
+
+### Verificação ao vivo (hot-reload por `dofile` do bundle no canal x)
+- Na carga: 15 carros abandonados readotados (`retomado após abandono`); 30 s depois, 10/14 andando e 0
+  abandonados com motorista (antes 5/13 + 8 abandonados). Depois do `stepAside`, o carro preso atrás do
+  civil congelado andou ~80 m; 12/14 andando. Parados restantes: espera legítima da passagem alternada
+  (lock com 2 carros andando dentro). Nenhum `ERRO` do módulo.
+- `tests/drive_logic.lua` em estado isolado (canal f, `TRAFFIC_TEST_MODE`): **41 PASS, 0 FAIL**.
+- Bundle rebuildado. Nada commitado.
+
+### Pendências
+- O MafiaPedestrians posiciona civis parados no eixo da rua; o tráfego agora os afasta, mas a origem é do
+  outro mod.
+- Um `DufortCamionette` ainda repetiu `seguir a vida` 3 vezes em ~1 min num ponto (−7283, −57499); não
+  investigado.

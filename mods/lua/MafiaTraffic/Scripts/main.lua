@@ -112,8 +112,19 @@ local CONFIG = {
     JamHiddenSec = 20,                   -- parado (qualquer motivo) e fora da vista: remove
     -- Parado na vista: NUNCA Destroy (auditoria P0-5). Aos 45 s tenta ré/reroute de novo; se
     -- seguir sem saída por mais JamVisibleGiveUpSec, releaseCar (vira carro abandonado).
-    JamAnySec = 45,
-    JamVisibleGiveUpSec = 45,            -- s depois da nova tentativa na vista até releaseCar
+    -- (2026-11-28) Na vista o carro também NUNCA é abandonado: aos JamAnySec tenta ré/reroute;
+    -- JamVisibleGiveUpSec depois, "segue a vida" (moveOn: outra rota ou retoma a própria, com
+    -- licença para contornar pela esquerda) e o ciclo recomeça.
+    JamAnySec = 20,
+    JamVisibleGiveUpSec = 15,            -- s depois da nova tentativa na vista até moveOn
+    GoAroundSec = 12,                    -- s com licença para contornar pela esquerda após moveOn
+    ReadoptAfterSec = 5,                 -- s: carro abandonado por engarrafamento volta a dirigir
+    MoveOnMinGapSec = 10,                -- s mínimos entre dois moveOn do mesmo carro
+    PedStepAsideAfterSec = 2.5,          -- s parado diante de um civil na pista: ele sai da frente
+    PedStepAsideRepeatSec = 4,           -- s entre pedidos ao mesmo carro
+    PedStepAsideDist = 350,              -- cm para o lado
+    PerfFrozenTag = "H13.Perf.Frozen",   -- tag do LOD de IA nativo: NPC não anda
+    PedNudgeMinPlayerDist = 4000,        -- cm: teleporte curto de NPC congelado só longe do jogador
 
     -- Trechos estreitos (medidos por amostra do spline): corredores em volta de uma linha de
     -- pontos no mundo. Em San Celeste a rua da praça é um corredor de ~120 m entre prédios, de
@@ -2146,7 +2157,8 @@ local function releaseCar(car, reason)
     car.vehSpawner, car.drvSpawner = nil, nil
     car.phase = "released"
     car.releasedAt = now()
-    dbg("carro liberado (" .. tostring(reason) .. ")")
+    car.releaseReason = reason
+    log("carro liberado: " .. tostring(car.vehicleName) .. " (" .. tostring(reason) .. ")")
 end
 
 -- Motorista morto / fora do banco: a IA de direção do AH13Vehicle NÃO depende do motorista
@@ -2163,6 +2175,58 @@ local function stopAndAbandon(car, reason)
     releaseCar(car, reason)
     log("carro parado e abandonado (" .. tostring(reason) .. ")")
 end
+
+-- "Seguir a vida" (2026-11-28): motorista vivo e sentado NUNCA é abandonado por engarrafamento.
+-- Antes, o carro travado na vista virava carro abandonado (freio de mão, motorista sentado, sem
+-- rota) e só sumia a 300 m fora da vista: virava barreira fixa, os de trás travavam, eram
+-- abandonados também, e a rua inteira parava (ao vivo em 28/11 21:51: 8 abandonados com
+-- motorista sentado na praça de San Celeste). Agora o carro recomeça: zera ré/desvio, tenta
+-- outra rota próxima ou retoma a própria a partir de onde está, e ganha GoAroundSec para
+-- contornar pela esquerda. Repete a cada ciclo de engarrafamento; fora da vista a remoção
+-- normal (JamHiddenSec) continua valendo.
+local function moveOn(car, vl, t, why)
+    local v = car.vehicle
+    if not alive(v) then return false end
+    -- t é os.time() (tick principal). Intervalo mínimo: nenhum caminho pode reemitir a rota
+    -- a cada tick (visto ao vivo antes da correção do relógio do trecho estreito).
+    if car.moveOnAt and t - car.moveOnAt < CONFIG.MoveOnMinGapSec then return false end
+    car.moveOnAt = t
+    if car.hornOn then pcall(function() v:DeactivateHorn() end) end
+    car.obsLimit, car.hornOn, car.swerveUntil, car.blockedSince = nil, nil, nil, nil
+    car.swerveObs, car.swerveTries, car.stopSince, car.leaderStopSince = nil, nil, nil, nil
+    car.freeSince, car.jamRetryAt, car.swerveDeniedAt = nil, nil, nil
+    car.reverseTries, car.stuckGaveUp, car.reverseEndLoc = nil, nil, nil
+    car.reverseBlockedBy, car.lastReverseResult, car.stuckSince, car.stuckAtLoc = nil, nil, nil, nil
+    car.narrowHold, car.narrowLimit, car.narrowWaitSince = nil, nil, nil
+    car.moveOnCount = (car.moveOnCount or 0) + 1
+    local yaw = v:K2_GetActorRotation().Yaw
+    local cur = routeValid(car.route) and car.route.spline or nil
+    -- Alterna: tentativas ímpares procuram OUTRA rota próxima; pares (ou sem alternativa)
+    -- retomam a própria rota a partir da posição atual.
+    local nr = (car.moveOnCount % 2 == 1) and nearestRoute(vl, yaw, cur) or nil
+    local how = "retomando a rota"
+    if nr then
+        car.route, how = nr, "rota alternativa"
+    elseif not routeValid(car.route) then
+        car.route = nearestRoute(vl, yaw, nil)
+    end
+    if not routeValid(car.route) then return false end
+    local ok = pcall(startDriving, car)
+    car.t0, car.movedAt, car.movedAccum = t, t, 0
+    car.goAroundUntil = (S.obsClock or 0) + CONFIG.GoAroundSec
+    log(string.format("seguir a vida: %s (%s, %s, vez %d)", tostring(car.vehicleName), tostring(why),
+        how, car.moveOnCount))
+    return ok
+end
+
+-- Motivos de releaseCar que NÃO tiram o carro do tráfego de verdade: carro liberado antes desta
+-- versão (motivo desconhecido) ou por engarrafamento. Se o motorista do tráfego continua vivo e
+-- sentado, o carro volta a dirigir (updateReleased).
+local READOPT_REASONS = {
+    ["engarrafado na vista sem saída"] = true,
+    ["ré falhou na vista (engarrafado)"] = true,
+    ["preso na boca do trecho estreito (na vista)"] = true,
+}
 
 ---------------------------------------------------------------------------
 -- Reação a obstáculos (loop próprio, ObstacleIntervalMs)
@@ -3044,7 +3108,10 @@ end
 -- menos de SwerveClearance. Devolve a folga (cm) do ator mais próximo, ou nil.
 -- Regra oneWay (P0-2): sem largura conhecida NUNCA desvia à esquerda do eixo (a spline é a
 -- linha de marcha); com largura, os dois lados são permitidos até a folga registrada.
-local function sideClear(car, v, obstacles, side)
+-- allowLeft: em mão única sem largura conhecida, a esquerda só vale para contornar algo PARADO
+-- (carro parado/abandonado, pedestre, jogador) — é o que um motorista faz; o tráfego do mod
+-- nessa rua corre todo no mesmo sentido, então a esquerda não é contramão de outro carro do mod.
+local function sideClear(car, v, obstacles, side, allowLeft)
     local loc = v:K2_GetActorLocation()
     local fx, fy = headingOf(v)
     if not fx then return nil end
@@ -3059,7 +3126,7 @@ local function sideClear(car, v, obstacles, side)
                 if (r.minLeft or 0) < need then return nil end
             end
         elseif not r.twoWay then
-            if offset < 0 then return nil end
+            if offset < 0 and not allowLeft then return nil end
         else
             if math.abs(offset) > (CONFIG.TwoWayMinWidth / 2 - 150) then return nil end
         end
@@ -3087,8 +3154,12 @@ end
 
 -- Lado com mais folga; empate prioriza o lado oposto ao obstáculo e alterna por tentativa.
 local function chooseSwerveSide(car, v, obstacles, obs)
+    -- Contorna pela esquerda só obstáculo parado que não vem na contramão; ou, sem obstáculo
+    -- no corredor, quando o carro está na fase "seguir a vida" (moveOn) depois de travar.
+    local stopped = obs ~= nil and not obs.oncoming and (obs.kind ~= "veh" or (obs.vLead or 0) < 50)
+    local allowLeft = stopped or (car.goAroundUntil ~= nil and (S.obsClock or 0) < car.goAroundUntil)
     local right = sideClear(car, v, obstacles, 1)
-    local left = sideClear(car, v, obstacles, -1)
+    local left = sideClear(car, v, obstacles, -1, allowLeft)
     if not right and not left then return nil end
     if right and left and math.abs(right - left) < 50 then
         local pref
@@ -3101,6 +3172,48 @@ local function chooseSwerveSide(car, v, obstacles, obs)
     end
     if right and (not left or right > left) then return 1 end
     return -1
+end
+
+-- Pedestre civil parado na pista depois da buzina: anda PedStepAsideDist para o lado (o da
+-- calçada à direita do carro, ou o lado para onde ele já está deslocado). Visto ao vivo em
+-- 28/11: um civil parado no eixo da rua segurou um carro por minutos; o desvio lateral não
+-- passava porque a IA nativa freia para o pedestre mesmo com offset. Só civis (nome da classe
+-- com "Civilian"), nunca o jogador, motorista sentado ou morto (obstacleList já filtra).
+local function stepAside(car, v, obs)
+    local ped = obs.object
+    if not alive(ped) or obs.player then return false end
+    local cname = nameOf(ped) or ""
+    if not cname:find("Civilian", 1, true) then return false end
+    local fx, fy = headingOf(v)
+    if not fx then return false end
+    -- NPC congelado pelo LOD de IA nativo (tag H13.Perf.Frozen, longe do jogador) não executa
+    -- MoveToLocation (ao vivo: MoveStatus 3 e parado). Nesse caso, e só longe do jogador, um
+    -- teleporte curto para o lado (K2_TeleportTo devolve bool, sem struct de saída).
+    local frozen = hasTag(ped, CONFIG.PerfFrozenTag)
+    local how = "andando"
+    local ok = pcall(function()
+        local pl = ped:K2_GetActorLocation()
+        -- lateral > 0 = à esquerda do carro (n = (fy, -fx)); no eixo, vai para a direita.
+        local sgn = ((obs.lateral or 0) > 60) and 1 or -1
+        local d = CONFIG.PedStepAsideDist
+        local dest = { X = pl.X + fy * sgn * d, Y = pl.Y - fx * sgn * d, Z = pl.Z }
+        if frozen then
+            local player = UEHelpers.GetPlayer()
+            if not alive(player) or dist2(player:K2_GetActorLocation(), pl) < CONFIG.PedNudgeMinPlayerDist then
+                error("congelado perto do jogador")
+            end
+            how = "teleporte curto (IA congelada)"
+            ped:K2_TeleportTo(dest, ped:K2_GetActorRotation())
+        else
+            local ctrl = ped.Controller
+            if not valid(ctrl) then error("sem controlador") end
+            ctrl:MoveToLocation(dest, 60.0, false, true, true, false, nil, false)
+        end
+    end)
+    if ok then
+        log("pedestre na pista: " .. cname .. " saindo da frente de " .. tostring(car.vehicleName) .. " (" .. how .. ")")
+    end
+    return ok
 end
 
 -- Uma decisão por carro: car-following, parar, buzinar, desviar com espaço, retomar.
@@ -3194,6 +3307,12 @@ local function reactToObstacle(car, obstacles, t)
         and (car.hornAt == nil or t - car.hornAt >= CONFIG.HornRepeatSec) then
         car.hornAt, car.hornOn, car.hornOffAt = t, true, t + CONFIG.HornDurationSec
         pcall(function() v:ActivateHorn() end)
+    end
+    -- Buzinou e o pedestre continua na frente: pede para ele sair (a cada PedStepAsideRepeatSec).
+    if obs.kind == "ped" and stopFor >= CONFIG.PedStepAsideAfterSec
+        and (car.stepAsideAt == nil or t - car.stepAsideAt >= CONFIG.PedStepAsideRepeatSec) then
+        car.stepAsideAt = t
+        stepAside(car, v, obs)
     end
     -- blockedSince só com impedimento real: mesma direção parada conta depois de HornAfterSec.
     if obs.sameDirection and stopFor < CONFIG.HornAfterSec then return end
@@ -3342,6 +3461,25 @@ end
 -- Carro liberado: o mod não dirige mais. Carro e motorista (tag MafiaTrafficDriver) são
 -- destruídos, cada um, quando ficam abandonados: longe, fora da vista, e o carro não é o do
 -- jogador nem o que está sendo roubado. Some da lista quando os dois se foram.
+-- Carro liberado que pode voltar ao tráfego: motivo de engarrafamento (ou desconhecido, de
+-- versão anterior), passado ReadoptAfterSec, tráfego ativo, motorista do tráfego vivo e sentado,
+-- e o carro não é do jogador. Chamar só com car.vehicle vivo, depois dos testes de
+-- jogador/proteção/roubo/garagem de updateReleased.
+local function readoptable(car)
+    if not S.enabled or S.suspended then return false end
+    if car.releaseReason ~= nil and not READOPT_REASONS[car.releaseReason] then return false end
+    if car.releasedAt and now() - car.releasedAt < CONFIG.ReadoptAfterSec then return false end
+    if isPlayerVehicle(car.vehicle) then return false end
+    local drv = seatedDriver(car.vehicle)
+    if not drv or not hasTag(drv, CONFIG.DriverTag) then return false end
+    local okD, dead = pcall(function()
+        car.driver = drv
+        return driverDead(car)
+    end)
+    if not okD or dead then return false end
+    return true
+end
+
 local function updateReleased(car, playerLoc, camLoc, camFwd)
     local keepIt = false
     local player = UEHelpers.GetPlayer()
@@ -3357,6 +3495,20 @@ local function updateReleased(car, playerLoc, camLoc, camFwd)
             try("DetachNativeLifetime", detachNativeLifetime, car.vehicle)
             keepIt = true
         elseif isProtectedVehicle(car.vehicle) or claimedByTheft(car) then
+            keepIt = true
+        elseif readoptable(car) then
+            -- Motorista do tráfego vivo e sentado num carro liberado por engarrafamento (ou
+            -- liberado antes desta versão): volta a dirigir em vez de virar barreira.
+            local drv = seatedDriver(car.vehicle)
+            local vl = car.vehicle:K2_GetActorLocation()
+            track(car, "driver", drv)
+            car.driverLost = nil
+            car.phase, car.releasedAt, car.releaseReason = "driving", nil, nil
+            local t = now()
+            car.drivingAt, car.lastLoc, car.prevLoc = t, vl, vl
+            car.moveOnAt = nil -- a retomada não pode ser barrada pelo intervalo mínimo
+            if moveOn(car, vl, t, "retomado após abandono") then return true end
+            car.phase, car.releasedAt, car.releaseReason = "released", t, "sem rota para retomar"
             keepIt = true
         elseif car.releasedAt and now() - car.releasedAt < CONFIG.ReleasedGraceSec then
             keepIt = true -- recém-liberado (abandonado/roubo começando): nunca some logo
@@ -3509,26 +3661,35 @@ local function updateCar(car, playerLoc, camLoc, camFwd)
     if nz and stillFor >= CONFIG.NarrowJamHiddenSec and not visible then
         return false, "parado no trecho estreito"
     end
-    if car.narrowHold and car.narrowWaitSince and t - car.narrowWaitSince >= CONFIG.NarrowWaitMaxSec
+    -- narrowWaitSince é gravado por narrowPrepare no relógio do loop de obstáculos (S.obsClock),
+    -- não em os.time(): misturar os dois dava uma espera de ~1,7e9 s, e todo carro na boca do
+    -- trecho era tratado como esperando "demais" no primeiro tick (bug achado em 28/11).
+    local waited = car.narrowWaitSince and ((S.obsClock or 0) - car.narrowWaitSince) or 0
+    if car.narrowHold and car.narrowWaitSince and waited >= CONFIG.NarrowWaitMaxSec
         and not visible then
         return false, "esperando no trecho estreito"
     end
     -- NA VISTA o trecho estreito não pode esconder/segurar a fila (P0-3/P0-5): depois de
     -- NarrowMaxGreenSec libera o lock para o carro seguir; se ninguém se moveu até
-    -- NarrowWaitMaxSec, vira carro abandonado (releaseCar) — nunca Destroy na vista.
+    -- NarrowWaitMaxSec, o carro "segue a vida" (moveOn) — nunca Destroy nem abandono na vista.
     if visible then
-        local waited = car.narrowWaitSince and (t - car.narrowWaitSince) or 0
         if (nz and stillFor >= CONFIG.NarrowMaxGreenSec)
             or (car.narrowHold and waited >= CONFIG.NarrowMaxGreenSec) then
             local zname = (nz and nz.name) or car.narrowZone
             local st = zname and S.narrowLocks[zname] or nil
             if st then
+                -- Loga só quando havia sentido ativo: o lock é refeito a cada passo e o log
+                -- repetia a cada segundo (72 linhas em 28/11 21:50).
+                local had = st.dir ~= nil
                 st.dir, st.emptySince, st.greenSince = nil, nil, nil
                 st.progressS, st.lastProgressAt = { [1] = nil, [-1] = nil }, {}
-                log("trecho estreito " .. tostring(zname) .. ": lock liberado (carro parado na vista)")
+                if had and (not st.unlockLogAt or t - st.unlockLogAt >= 10) then
+                    st.unlockLogAt = t
+                    log("trecho estreito " .. tostring(zname) .. ": lock liberado (carro parado na vista)")
+                end
             end
             if car.narrowHold and waited >= CONFIG.NarrowWaitMaxSec then
-                releaseCar(car, "preso na boca do trecho estreito (na vista)")
+                moveOn(car, vl, t, "preso na boca do trecho estreito")
                 return true
             end
         end
@@ -3548,7 +3709,7 @@ local function updateCar(car, playerLoc, camLoc, camFwd)
     -- é falso, então o retry de jam reemitiria a rota no meio da manobra.
     if stillFor >= CONFIG.JamAnySec and visible and not car.reversing and car.reversePhase ~= "settle" then
         if car.stuckGaveUp then
-            releaseCar(car, "ré falhou na vista (engarrafado)")
+            moveOn(car, vl, t, "ré falhou")
             return true
         end
         if not car.jamRetryAt then
@@ -3569,7 +3730,7 @@ local function updateCar(car, playerLoc, camLoc, camFwd)
                 end
             end
         elseif t - car.jamRetryAt >= CONFIG.JamVisibleGiveUpSec then
-            releaseCar(car, "engarrafado na vista sem saída")
+            moveOn(car, vl, t, "engarrafado na vista")
             return true
         end
     else
