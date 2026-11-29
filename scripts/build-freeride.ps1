@@ -23,13 +23,17 @@ $modules = [ordered]@{
     'interiors'       = 'MafiaInteriors'
     'jobs'            = 'MafiaJobs'
     'events'          = 'MafiaEvents'
+    'food'            = 'MafiaFood'
     'menu'            = 'MafiaMenu'
 }
 foreach ($entry in $modules.GetEnumerator()) {
     $src = Join-Path $root "mods\lua\$($entry.Value)\Scripts\main.lua"
     if (-not (Test-Path $src)) { throw "Falta $src" }
-    $header = "-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/$($entry.Value)/Scripts/main.lua. Não editar.`r`n"
-    $body = Get-Content $src -Raw -Encoding UTF8
+    # Windows PowerShell 5.1 lê este .ps1 (sem BOM) como ANSI: o "ã" do cabeçalho vai por [char],
+    # e o fonte é lido como UTF-8 explícito (Get-Content -Raw sem BOM corrompia o texto).
+    $header = "-- GERADO por scripts/build-freeride.ps1 a partir de mods/lua/$($entry.Value)/Scripts/main.lua. N$([char]0x00E3)o editar.`n"
+    $body = [IO.File]::ReadAllText($src, [Text.UTF8Encoding]::new($false))
+    $body = $body -replace "`r`n", "`n"  # LF como no repositório (.gitattributes eol=lf)
     [IO.File]::WriteAllText((Join-Path $target "$($entry.Key).lua"), $header + $body, [Text.UTF8Encoding]::new($false))
     Write-Host "copiado $($entry.Value) -> $($entry.Key).lua"
 }

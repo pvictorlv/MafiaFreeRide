@@ -23,6 +23,7 @@ local MODULES = {
     "interiors",       -- MafiaInteriors: abre interiores de missão no Free Ride (Data Layers + portas)
     "jobs",            -- MafiaJobs: entregas do Pasquale, modo táxi e ponto de táxi (antes do menu)
     "events",          -- MafiaEvents: eventos de rua (emboscada, assalto, briga, pedido de ajuda)
+    "food",            -- MafiaFood: comida (cura) e bebida (embriaguez) em balcões de venda
     "menu",            -- MafiaMenu: menu F12 dos módulos registrados (por último)
 }
 
