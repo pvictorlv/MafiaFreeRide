@@ -248,15 +248,18 @@ local CONFIG = {
     ChildFallback = true,
 
     -- "Sair para andar". A cada 60-180 s, com 10 s de calma desde o último tiro, escolhe 1 puppet
-    -- entre 12 e 60 m que não esteja à vista (ângulo > 35 graus ou LOS bloqueado). O civil real
-    -- anda com a IA nativa. Depois de 120-240 s (ou longe/fora de vista e vivo), o civil é
-    -- destruído e o puppet reaparece no mesmo lugar.
+    -- entre 25 e 60 m que não esteja à vista (atrás do jogador, ângulo > 90 graus, ou LOS
+    -- bloqueado). O civil real anda com a IA nativa. Depois de 120-240 s (ou longe/fora de vista
+    -- e vivo), o civil é destruído e o puppet reaparece no mesmo lugar.
+    -- 2026-11-29: era 12 m / 35 graus; o usuário via vendedores do mercado sumirem perto dele
+    -- (35 graus é menos que o campo de visão da câmera: um NPC ao lado contava como "fora de
+    -- vista"). O mesmo ângulo vale para a volta do puppet e para sumir com o civil.
     WalkerIntervalMin = 60,
     WalkerIntervalMax = 180,
     WalkerCombatQuietSec = 10,
-    WalkerMinDist = 1200,
+    WalkerMinDist = 2500,
     WalkerMaxDist = 6000,
-    WalkerViewDeg = 35,
+    WalkerViewDeg = 90,
     WalkerLifeMin = 120,
     WalkerLifeMax = 240,
     WalkerEarlyRestoreSec = 60,

@@ -153,3 +153,17 @@ o pânico matava no máximo 2 por tiro e a seleção do alvo só olhava torso/ca
 - probes `production/qa/live/ambient_test.lua` e `production/qa/live/ambient_flee_test.lua`
 - evidência desta rodada `production/qa/evidence/ambient-mapwide-2026-11-27.md`
 
+
+## 2026-11-29 — vendedores sumindo perto do jogador (walker endurecido)
+
+Relato: no mercado, NPCs (inclusive vendedores) somem com o jogador perto e voltam depois.
+Causa: o "sair para andar" escondia o puppet e punha um civil andando no lugar, escolhendo
+puppets a partir de 12 m e "fora de vista" = fora de um cone de 35 graus da câmera, que é
+menor que o campo de visão: um NPC ao lado da tela contava como escondido. O mesmo teste
+decidia quando sumir com o civil e devolver o puppet. Log do dia: 98 passeios, 127 voltas.
+
+Decisão do usuário: manter o passeio, só endurecer. `WalkerMinDist` 1200 -> 2500 e
+`WalkerViewDeg` 35 -> 90 (só atrás do jogador, ou com a linha de visão bloqueada). Vale para
+escolher, para a volta do puppet (`restoreSpotSafe`) e para o sumiço do civil.
+Verificado: recarga do `ambient.lua` sem erro, valores lidos de volta (2500 / 90).
+Não verificado: ausência de sumiços no mercado com o jogador andando (teste do usuário).
