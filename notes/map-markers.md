@@ -305,3 +305,17 @@ primeiro `resolveFtKey` chamava `e.Action:GetFName()` sem `valid()`; algum mapea
 viva parou aí: o reload com a correção **não** foi testado em jogo. Na partida seguinte (13:35:31) o
 log mostrou `tecla F (fallback)`, `hooks 3/3`, `tecla F registrada` (IMC ainda não carregado, por
 isso a linha com o bug não rodou).
+
+### Revisão 2026-11-30: ícone "no meio do mapa" (Garagem do Enzo)
+
+Relato do usuário: um marcador nosso aparecia no meio do mapa, com o rótulo "Enzo's Garage"
+(antes, outro). Causa: o mesmo recálculo de X/Y para a origem do mundo projetada (campo de
+mundo oculto zero; log de 30/11: 50 reposições em 4 min com o mapa fechado). O tick de 2 s e o
+hook de `OnMapInitialized` não cobriam um recálculo feito **com o mapa já aberto** (jogo pausado,
+tick parado); a pilha ficava na origem e o rótulo visível era o do ícone de cima.
+Correção: guarda do mapa aberto (`MAP_GUARD_MS` = 250 ms, só com `IsMapVisible` no data model
+vivo e o jogo pausado) que repõe X/Y dos nossos no `MapIcons` do data model e no cache
+(`repinIcons`, só escreve posição). Contador em `FastTravelStatus().guardFixes`; log
+"mapa aberto: N ícone(s) recolocado(s)". Verificado ao vivo com o mapa aberto: 22 ícones nossos,
+nenhum na origem; o recálculo em si não foi reproduzido nessa abertura.
+O MafiaJobs passou a expor `Shops()` (alvo atual) e entra na mesma regra dinâmica dos eventos.

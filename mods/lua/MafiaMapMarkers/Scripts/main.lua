@@ -59,6 +59,7 @@ local CONFIG = {
     MARKERS = true,                 -- opção do menu: desenhar (ou esconder) os ícones
 
     TICK_MS = 2000,                 -- tick leve; não faz varredura por frame
+    MAP_GUARD_MS = 250,             -- mapa aberto (pausado): repõe X/Y que o jogo zerou
     -- Busca do controller: UMA no load e, se falhar, UMA tentativa atrasada única (abaixo).
     -- O caminho normal é o NotifyOnNewObject; nada de FindAllOf no tick.
     FIND_RETRY_MS = 10000,
@@ -694,16 +695,19 @@ local function shopList()
     -- MafiaEvents: local/destino do evento ativo (lista vazia sem evento). Diferente dos
     -- provedores acima, muda em jogo: os ids vistos ficam em S.eventIds e os que saem da lista
     -- são escondidos em hideStaleEventIcons (senão o ícone de um evento encerrado ficava no mapa).
+    -- MafiaJobs (alvo da entrega/corrida de táxi) segue a mesma regra dinâmica.
     S.eventIdsNow = {}
-    local me = rawget(_G, "MafiaEvents")
-    if type(me) == "table" and type(me.Shops) == "function" then
-        local ok, list = pcall(me.Shops)
-        if ok and type(list) == "table" then
-            for _, s in ipairs(list) do
-                if type(s) == "table" and s.id then
-                    out[#out + 1] = s
-                    S.eventIdsNow[s.id] = true
-                    S.eventIds[s.id] = 0
+    for _, name in ipairs({ "MafiaEvents", "MafiaJobs" }) do
+        local me = rawget(_G, name)
+        if type(me) == "table" and type(me.Shops) == "function" then
+            local ok, list = pcall(me.Shops)
+            if ok and type(list) == "table" then
+                for _, s in ipairs(list) do
+                    if type(s) == "table" and s.id then
+                        out[#out + 1] = s
+                        S.eventIdsNow[s.id] = true
+                        S.eventIds[s.id] = 0
+                    end
                 end
             end
         end
@@ -859,6 +863,31 @@ local function hideIcons(arr)
         if isOurIcon(e) then
             pcall(function() e.bIsActive = false; e.bIsVisible = false end)
             n = n + 1
+        end
+    end
+    return n
+end
+
+-- Repõe X/Y dos nossos ícones que o jogo jogou para a origem do mundo projetada (o campo de
+-- mundo oculto do UMapIconData é zero nos nossos; ver notes/map-markers.md "Achado lateral").
+-- Só escreve posição: nada de shopList/criação. Usado pelo guarda do mapa aberto (abaixo), que
+-- roda com o jogo pausado, quando o tick de 2 s não roda e o ícone ficava "no meio do mapa".
+local function repinIcons(arr)
+    local n = 0
+    for i = 1, arrayLen(arr) do
+        local e = arr[i]
+        if isOurIcon(e) then
+            local s = nil
+            pcall(function() s = e.AdditionalInfo:ToString() end)
+            local p = type(s) == "string" and S.iconPos[s:sub(#CONFIG.MARKER_KEY + 2)] or nil
+            if p then
+                pcall(function()
+                    if math.abs(e.XPosition - p.X) > 1 or math.abs(e.YPosition - p.Y) > 1 then
+                        e.XPosition, e.YPosition = p.X, p.Y
+                        n = n + 1
+                    end
+                end)
+            end
         end
     end
     return n
@@ -1456,6 +1485,39 @@ handle = LoopInGameThreadWithDelay(CONFIG.TICK_MS, function()
 end)
 _G.MAFIAMAP_loop = handle
 
+-- Guarda do mapa aberto: com o jogo pausado o tick acima não roda, e o jogo pode recalcular
+-- X/Y dos nossos ícones depois do OnMapInitialized (relato de 2026-11-30: um ícone nosso, o
+-- de cima da pilha, aparecia "no meio do mapa"). A cada MAP_GUARD_MS, só com o mapa visível,
+-- repõe as posições no array do data model e no cache. Sem mapa aberto não faz nada.
+if rawget(_G, "MAFIAMAP_guard") then pcall(CancelDelayedAction, _G.MAFIAMAP_guard) end
+local guardHandle
+guardHandle = LoopInGameThreadWithDelay(CONFIG.MAP_GUARD_MS, function()
+    if _G.MAFIAMAP_GEN ~= gen then
+        if guardHandle then pcall(CancelDelayedAction, guardHandle) end
+        return true
+    end
+    if not (S.enabled and S.markers and S.dataModel and gamePaused()) then return false end
+    try("guarda do mapa", function()
+        local dm = liveDataModel()
+        if not dm then return end
+        local visible = false
+        pcall(function() visible = dm.IsMapVisible == true end)
+        if not visible then return end
+        local n = 0
+        pcall(function() n = n + repinIcons(dm.MapIcons) end)
+        local cache = currentCache()
+        if cache then n = n + repinIcons(cache) end
+        if n > 0 then
+            S.guardFixes = (S.guardFixes or 0) + n
+            if S.guardFixes <= 3 or S.guardFixes % 50 == 0 then
+                log(string.format("mapa aberto: %d ícone(s) recolocado(s) (%d no total)", n, S.guardFixes))
+            end
+        end
+    end)
+    return false
+end)
+_G.MAFIAMAP_guard = guardHandle
+
 registerControllerNotify()
 registerMapHook()
 resolveFtKey()
@@ -1481,7 +1543,7 @@ _G.MafiaMapMarkers = {
         return { hooks = hk and #hk.list or 0, hooksGen = hk and hk.gen, gen = _G.MAFIAMAP_GEN,
                  focus = S.ftFocus, pending = S.ftPending and S.ftPending.id, key = S.ftKey,
                  keySource = S.ftKeySource, keyRegistered = (rawget(_G, "MAFIAMAP_KEYS") or {})[S.ftKey or ""] == true,
-                 mode = S.ftMode, driftFixes = S.driftFixes }
+                 mode = S.ftMode, driftFixes = S.driftFixes, guardFixes = S.guardFixes }
     end,
     Status = function() return S.status, S.affine, S.pairs, S.calibResidual end,
     Refresh = function() try("refresh", tick); return S.status end,

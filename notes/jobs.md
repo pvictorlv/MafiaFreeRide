@@ -407,3 +407,23 @@ formato sem combinar.
 
 Detecção do táxi pelo MafiaJobs: classe do veículo do jogador com nome `BP_ShubertSixTaxi_C`
 (comparar o nome da classe, não guardar o objeto).
+
+## Destino nativo (2026-11-30)
+
+Pedido do usuário: o táxi tinha só o texto do objetivo; a escolta do MafiaEvents já tinha o
+marcador 3D com distância e a rota do GPS. Agora entregas e táxi chamam `MafiaUI.SetDestination`
+(dono `MafiaJobs`, `CONFIG.NativeDestination`) no alvo de cada etapa:
+
+| Etapa | Alvo |
+|---|---|
+| Entrega: carregar / carro errado | pátio do Pasquale (contato) |
+| Entrega: dirigindo | destino |
+| Entrega: fora do carro | carro da carga |
+| Táxi: procurando / intervalo / sem corridas / embarcando | nenhum |
+| Táxi: pegar passageiro | posição do passageiro |
+| Táxi: levando | destino da corrida |
+
+`clearObjective` tira o destino; `forgetAll` e o primeiro tick depois de uma recarga tiram um
+destino órfão do dono `MafiaJobs`. O mesmo ponto vai para o mapa de pausa por `MafiaJobs.Shops()`
+(id `mafiajobs_target`, título/subtítulo = objetivo atual), lido pelo MafiaMapMarkers como os
+eventos. MafiaEvents (todas as variantes) já usava `ev.mapLoc`; não há outro minigame com objetivo.

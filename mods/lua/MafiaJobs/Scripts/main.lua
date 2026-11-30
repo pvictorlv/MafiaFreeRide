@@ -44,6 +44,7 @@ local CONFIG = {
     Enabled = true,
     Missions = false,              -- padrão do projeto: só Free Ride
     TickMs = 250,
+    NativeDestination = true,      -- marcador 3D + GPS nativos no alvo atual (MafiaUI.SetDestination)
 
     PayMult = 1.0,                 -- [jobs] pay_mult (F12)
     PayMultValues = { 0.5, 0.75, 1, 1.25, 1.5, 2 },
@@ -1231,7 +1232,23 @@ local function setObjective(title, sub)
     hudShow((sub and sub ~= "") and (title .. "  ·  " .. sub) or title)
 end
 
+--- Destino nativo (marcador 3D com distância + rota do GPS) via MafiaUI.SetDestination, o
+--- mesmo da escolta do MafiaEvents. loc nil tira o destino (só se for nosso). Idempotente: o
+--- MafiaUI só recria o alvo se o ponto andar mais de 3 m. Chamado do tick (game thread).
+local function setDestination(loc)
+    -- O mesmo ponto vai para o mapa de pausa (MafiaJobs.Shops -> MafiaMapMarkers).
+    S.mapTarget = type(loc) == "table" and { X = loc.X, Y = loc.Y, Z = loc.Z } or nil
+    local u = ui()
+    if CONFIG.NativeDestination and type(loc) == "table" and u and type(u.SetDestination) == "function" then
+        local ok, r = pcall(u.SetDestination, OWNER, { X = loc.X, Y = loc.Y, Z = loc.Z }, "jobs")
+        if ok and r == true then S.destinationOwned = true; return end
+    end
+    if S.destinationOwned and u and type(u.ClearDestination) == "function" then pcall(u.ClearDestination, OWNER) end
+    S.destinationOwned = false
+end
+
 local function clearObjective()
+    setDestination(nil)
     if S.objective == nil and not S.objectiveOwned and not S.hud.shown then return end
     S.objective = nil
     local u = ui()
@@ -1743,10 +1760,12 @@ local function stepDelivery(p, ploc, pv)
             local blocked = vehicleBlockedTag(pv)
             local hr = healthRatio(pv)
             if blocked then
+                setDestination(cp)
                 setObjective(T("Entrega: carro errado", "Delivery: wrong car"),
                     T("Este carro não serve. Use um carro comum.", "This car won't do. Use a regular one."))
                 return
             elseif hr and hr < CONFIG.MinCarHealth then
+                setDestination(cp)
                 setObjective(T("Entrega: carro errado", "Delivery: wrong car"),
                     T("O carro está destruído demais.", "This car is too badly damaged."))
                 return
@@ -1769,6 +1788,7 @@ local function stepDelivery(p, ploc, pv)
             end
             return
         end
+        setDestination(cp)
         setObjective(T("Entrega: carregue a encomenda", "Delivery: load the goods"),
             string.format(T("Dirija um carro até o pátio do Pasquali (%s)", "Drive a car to Pasquali's yard (%s)"),
                 fmtTime(CONFIG.LoadTimeoutSec - (S.clock - job.acceptedAt))))
@@ -1791,6 +1811,7 @@ local function stepDelivery(p, ploc, pv)
             endDelivery("fail", "carro abandonado"); return
         end
         job.prev = nil
+        setDestination(carLoc)
         setObjective(T("Entrega: volte ao carro", "Delivery: get back in the car"),
             string.format(T("A carga ficou no carro (%s)", "The cargo is in the other car (%s)"), directionText(ploc, carLoc)))
         return
@@ -1825,6 +1846,7 @@ local function stepDelivery(p, ploc, pv)
     end
     local sub = directionText(ploc, job.dest) .. "  ·  " .. fmtTime(job.deadline - S.clock)
     if job.variant == "fragil" then sub = sub .. string.format("  ·  %d%%", math.floor(job.integrity * 100 + 0.5)) end
+    setDestination(job.dest)
     setObjective(string.format(T("Entrega: %s", "Delivery: %s"), variantName("deliveries", job.variant)), sub)
 end
 
@@ -1906,6 +1928,7 @@ local function beginFare(sh, taxi, tloc)
     local dest = pickDestination(point, CONFIG.TaxiMinDist, CONFIG.TaxiMaxDist)
     if not dest then
         sh.nextAt = S.clock + CONFIG.FareDelaySec
+        setDestination(nil)
         setObjective(T("Táxi: sem corridas por aqui", "Taxi: no fares around here"),
             T("Dirija para outra parte da cidade", "Drive to another part of town"))
         return
@@ -1956,11 +1979,13 @@ local function stepShift(p, ploc, pv)
     local f = sh.fare
 
     if state == "interval" then
+        setDestination(nil)
         setObjective(T("Táxi: procurando passageiro", "Taxi: looking for a fare"), "")
         if S.clock >= sh.nextAt then fireTaxi("next") end
         return
     end
     if state == "seeking" then
+        setDestination(nil)
         setObjective(T("Táxi: procurando passageiro", "Taxi: looking for a fare"), "")
         if not f then
             if S.clock >= sh.nextAt and inTaxi then beginFare(sh, taxi, tloc) end
@@ -1988,6 +2013,7 @@ local function stepShift(p, ploc, pv)
     if state == "pickup" then
         local nloc = locOf(npc)
         if S.clock - f.pickAt > CONFIG.PickupTimeoutSec then fareFailed(sh, "passageiro desistiu", false); return end
+        setDestination(nloc)
         setObjective(T("Pegue o passageiro", "Pick up the passenger"), directionText(tloc, nloc))
         if inTaxi and dist3(tloc, nloc) <= CONFIG.PickupRadius * 100 and spd * 0.036 <= CONFIG.ArriveMaxKmh then
             local seat = freePassengerSeat(taxi)
@@ -1999,6 +2025,7 @@ local function stepShift(p, ploc, pv)
         return
     end
     if state == "boarding" then
+        setDestination(nil)
         setObjective(T("Pegue o passageiro", "Pick up the passenger"), T("Entrando...", "Getting in..."))
         if seatWith(taxi, f.clientAddr) then
             f.boarded, f.rideStart, f.health0, f.prev = true, S.clock, hr or 1, { speed = spd, health = hr }
@@ -2053,6 +2080,7 @@ local function stepShift(p, ploc, pv)
             sh.nextAt = S.clock + CONFIG.FareDelaySec
             return
         end
+        setDestination(f.dest)
         setObjective(T("Leve o passageiro", "Take the passenger"), directionText(tloc, f.dest))
     end
 end
@@ -2202,6 +2230,10 @@ local function forgetAll(reason)
     if S.prompt then hidePrompt() end
     local u = ui()
     if u and type(u.ClearObjective) == "function" then pcall(u.ClearObjective, OWNER) end
+    -- O MafiaUI só toca no alvo se o mundo ainda for o dele; noutro mundo só esquece.
+    if u and type(u.ClearDestination) == "function" then pcall(u.ClearDestination, OWNER) end
+    S.destinationOwned = false
+    S.mapTarget = nil
 end
 
 local function sweepOrphans()
@@ -2338,6 +2370,15 @@ local function tick()
         S.pawnAddr = nil
     end
     if not S.menuRegistered and now - S.lastMenuTry > 5 then S.lastMenuTry = now; registerMenu() end
+    -- Recarga (Ctrl+R) com um destino nosso no MafiaUI: o estado novo não sabe dele; tira uma vez.
+    if not S.destChecked then
+        S.destChecked = true
+        local u = ui()
+        if not S.destinationOwned and u and type(u.DestinationOwner) == "function"
+            and u.DestinationOwner() == OWNER and type(u.ClearDestination) == "function" then
+            pcall(u.ClearDestination, OWNER)
+        end
+    end
     if not S.enabled then return end
 
     local p = player()
@@ -2420,6 +2461,19 @@ _G.MafiaJobs = {
     Logic = Logic,
     OnKey = onKey,
     Tick = tick,
+    -- Alvo atual (embarque, destino, pátio ou carro da carga) no mapa de pausa, lido pelo
+    -- MafiaMapMarkers como os eventos do MafiaEvents. Vazio sem trabalho.
+    Shops = function()
+        local t = S.mapTarget
+        if not (S.enabled and type(t) == "table") then return {} end
+        local title, sub = tostring(S.objective or ""):match("^(.-)\n(.*)$")
+        return { {
+            id = "mafiajobs_target",
+            name = (title and title ~= "") and title or T("Trabalho", "Job"),
+            desc = sub or "",
+            loc = { X = t.X, Y = t.Y, Z = t.Z },
+        } }
+    end,
     Status = status,
     Cancel = cancelCurrent,
     Cleanup = function(reason) cleanupAll(reason or "API") end,
