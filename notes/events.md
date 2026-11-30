@@ -218,3 +218,21 @@ Recarregar: build e `dofile('.../Mods/MafiaFreeRide/Scripts/events.lua')`. Ligue
    que só restam corpos.
 
 Guarde capturas de cada variante em `production/qa/evidence/`.
+
+## Gritos das vítimas (2026-11-30)
+
+Pedido do usuário: vítima que fica gritando e pedindo ajuda, não uma fala só. O jogo não tem fala
+genérica de civil dizendo "socorro" (as de ajuda são de missão ou de inimigo chamando reforço);
+o que existe e foi usado: `paniccower` (gritos de pânico, 4 takes por voz; usamos 3 para caber na
+pré-carga <= 80) e `wi_crying_m` / `wi_crying_f` (choro, 1 take por voz). Todos os 78 caminhos
+conferidos em `extracted/filelists/ALL_assets.txt`.
+
+- `shout(ev, rec, beat, {mín,máx}, ploc)`: grito repetido, só com o jogador a até
+  `ShoutHearDist` (60 m); fala barrada pelo ritmo global tenta de novo em 0,5 s.
+- `cry(ev, rec)`: choro no fim ruim; ignora o ritmo (o evento acaba no mesmo tick).
+- Onde: vítima do roubo (`robbing`/`alert` e `fleeing`/`fighting`, a cada 3-5 s); choro quando o
+  ladrão foge; quem pede ajuda (`approach`/`asking`, 6-9 s); perseguida na escolta (`pursued`, com
+  inimigo vivo, 4-6 s); lojista do `help_shop` (ameaçado 3-5 s, no tiroteio 4-6 s).
+- F12: "Gritos das vítimas" (`[events] victim_shouts`). Ligado por padrão.
+- Testes: logic 185/185, load 44/44 (os 4 casos novos falham contra o código anterior).
+  **Não verificado em jogo** (o jogo foi fechado antes do teste).

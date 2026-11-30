@@ -125,6 +125,14 @@ local CONFIG = {
     VoiceNpcGapSec = 2.5,            -- mínimo entre falas do mesmo NPC (e nunca sobrepostas)
     VoiceGlobalGapSec = 0.8,         -- no máximo uma fala do mod a cada N s
     VoiceTauntSec = 6,               -- provocação na briga a cada ~N s sem fala
+    -- Gritos repetidos (F12 "Gritos das vítimas"): vítima do roubo, quem pede ajuda, lojista
+    -- ameaçado e quem é perseguido na escolta gritam enquanto a situação dura; a vítima chora se
+    -- o ladrão foge. Só com o jogador a até ShoutHearDist. Intervalos em s ({mín, máx}).
+    VictimShouts = true,
+    ShoutHearDist = 6000,            -- cm (60 m)
+    ShoutVictimSec = { 3, 5 },       -- vítima de roubo / lojista sob ameaça
+    ShoutPleaSec = { 6, 9 },         -- pedido de ajuda (aproximando / esperando resposta)
+    ShoutPanicSec = { 4, 6 },        -- perseguida na escolta / lojista durante o tiroteio
     ToastSec = 4,
 
     -- Spawners (caminho completo do objeto _C). Bandit e Townsfolk Regular verificados ao vivo.
@@ -189,7 +197,10 @@ local CONFIG = {
             fight_exert_heavy = { cat = "duelsnpcheavyattackexert", takes = { "010", "020" }, voices = { "fighter" } },
             fight_hit = { cat = "duelsnpclighthitreact", takes = { "010", "020" }, voices = { "fighter" } },
             fight_hit_heavy = { cat = "duelsnpcheavyhitreact", takes = { "010", "020" }, voices = { "fighter" } },
-            civ_panic = { cat = "paniccower", takes = { "010", "020" }, voices = { "civ_male", "civ_female" } },
+            civ_panic = { cat = "paniccower", takes = { "010", "020", "030" }, voices = { "civ_male", "civ_female" } },
+            -- choro: a categoria é por gênero (wi_crying_m / wi_crying_f), um take por voz
+            civ_cry_m = { cat = "wi_crying_m", takes = { "010" }, voices = { "civ_male" } },
+            civ_cry_f = { cat = "wi_crying_f", takes = { "010" }, voices = { "civ_female" } },
             civ_curse = { cat = "greetinghostile", takes = { "010", "020" }, voices = { "civ_male", "civ_female" } },
             civ_thanks = { cat = "greetingfriendly", takes = { "010", "020" }, voices = { "civ_male", "civ_female" } },
         },
@@ -1744,6 +1755,27 @@ local function recLoc(ev, rec)
     return l or rec.lastLoc
 end
 
+--- Grito repetido do NPC (beat de pânico) a cada range = {mín, máx} s, só com o jogador a até
+--- ShoutHearDist. Fala pulada pelo ritmo global tenta de novo em 0,5 s. false = não gritou.
+local function shout(ev, rec, beat, range, ploc)
+    if not (CONFIG.VictimShouts and rec and ploc) or S.clock < (rec.shoutAt or 0) then return false end
+    if not recAlive(ev, rec) then return false end
+    local l = recLoc(ev, rec)
+    if not (l and dist2(l, ploc) <= CONFIG.ShoutHearDist) then return false end
+    local ok = speak(ev, rec, beat)
+    rec.shoutAt = S.clock + (ok and (range[1] + math.random() * (range[2] - range[1])) or 0.5)
+    return ok
+end
+
+--- Choro da vítima (fim ruim do evento). A categoria muda com o gênero da voz.
+local function cry(ev, rec)
+    if not (CONFIG.VictimShouts and rec and recAlive(ev, rec)) then return false end
+    -- O evento acaba neste tick: o choro não espera o ritmo (o grito anterior pode ter sido agora).
+    if VOICE.npc and ev.tag and rec.role then VOICE.npc[ev.tag .. ":" .. rec.role] = nil end
+    VOICE.lastAt = -math.huge
+    return speak(ev, rec, "civ_cry_f") or speak(ev, rec, "civ_cry_m")
+end
+
 -- Algum tiro do jogador (ou qualquer tiro, se anyShooter) a menos de r de p, depois de `since`?
 local function shotNear(p, r, since, anyShooter)
     if not p then return false end
@@ -2410,6 +2442,7 @@ local function robberyStep(ev, ctx, dt)
             setObjective(variantTitle(ev.variant), T("Detenha o ladrão", "Stop the thief"))
             return
         end
+        shout(ev, victim, "civ_panic", CONFIG.ShoutVictimSec, ctx.ploc)
         local triggered = d < CONFIG.RobTriggerDist or shotNear(tl, CONFIG.AmbushProvokeDist, ev.startAt)
             or (lookout and lookout.phase == "live" and not recAlive(ev, lookout))
         if triggered then
@@ -2453,6 +2486,7 @@ local function robberyStep(ev, ctx, dt)
         if not recAlive(ev, thief) then
             if not thief.dead then
                 fire(ev, "escaped")
+                cry(ev, victim)
                 endEvent("escaped_thief", { msg = T("Ele fugiu com o dinheiro.", "He got away with the money."), kind = "warn" })
                 return
             end
@@ -2465,6 +2499,7 @@ local function robberyStep(ev, ctx, dt)
         local tl = recLoc(ev, thief)
         local d = tl and dist2(tl, ctx.ploc) or math.huge
         ev.anchor = tl or ev.anchor
+        shout(ev, victim, "civ_panic", CONFIG.ShoutVictimSec, ctx.ploc)
         if st == "fleeing" then
             if thief.fleeTo then order(ev, thief, thief.fleeTo, 200) end
             if not thief.shotRolled and shotNear(tl, 1500, ev.chaseAt) then
@@ -2475,6 +2510,7 @@ local function robberyStep(ev, ctx, dt)
         if d > CONFIG.RobEscapeDist or (st == "fleeing" and S.clock - ev.chaseAt > CONFIG.RobEscapeSec) then
             fire(ev, "escaped")
             local vic = recAlive(ev, victim)
+            if vic then cry(ev, victim) end
             endEvent("escaped_thief", { msg = T("Ele fugiu com o dinheiro.", "He got away with the money."), kind = "warn" })
             if vic then dbg("vítima ficou sem o dinheiro") end
         end
@@ -2737,6 +2773,7 @@ local function helpCommon(ev, ctx)
             endEvent("ignored")
             return true
         end
+        shout(ev, client, "civ_panic", CONFIG.ShoutPleaSec, ctx.ploc)
         order(ev, client, ctx.ploc, 150)
         return true
     end
@@ -2748,6 +2785,7 @@ local function helpCommon(ev, ctx)
         elseif S.prompt == "listen" then
             hidePrompt()
         end
+        if not ev.accepted then shout(ev, client, "civ_panic", CONFIG.ShoutPleaSec, ctx.ploc) end
         if ev.accepted then
             hidePrompt()
             fire(ev, "accepted")
@@ -2858,6 +2896,7 @@ local function escortStep(ev, ctx, dt, trap)
         return
     end
     if ev.m.state == "pursued" then
+        if firstAlive(ev, "hostile") then shout(ev, client, "civ_panic", CONFIG.ShoutPanicSec, ctx.ploc) end
         local ready = ev.spawnReady or 0
         if not ev.pursuitEngaged and ready > 0 and S.clock - ev.pursueAt >= CONFIG.EscortGraceSec + 1 then
             ev.pursuitEngaged = true
@@ -2899,6 +2938,7 @@ HANDLERS.help_shop = {
         if st == "goto" then
             setObjective(variantTitle("help_shop"), distText(ctx.ploc, ev.shopSite))
             keepHandsUp(ev, keeper)
+            shout(ev, keeper, "civ_panic", CONFIG.ShoutVictimSec, ctx.ploc)
             local d = dist2(ctx.ploc, ev.shopSite)
             local provoked = shotNear(ev.shopSite, 3000, ev.gotoAt)
             for _, rec in ipairs(recsOf(ev, "hostile")) do if not recAlive(ev, rec) then provoked = true end end
@@ -2936,6 +2976,7 @@ HANDLERS.help_shop = {
                 return
             end
             setObjective(variantTitle("help_shop"), string.format(T("%d capanga(s)", "%d thug(s)"), left))
+            if left > 0 then shout(ev, keeper, "civ_panic", CONFIG.ShoutPanicSec, ctx.ploc) end
             if left == 0 then
                 fire(ev, "cleared")
                 if recAlive(ev, keeper) then
@@ -3371,6 +3412,7 @@ registerMenu = function()
     boolOpt("enable_fight", T("Brigas de rua", "Street brawls"), "EnableFight")
     boolOpt("enable_help", T("Pedidos de ajuda", "Pleas for help"), "EnableHelp")
     boolOpt("voices", T("Vozes dos eventos", "Event voices"), "Voices")
+    boolOpt("victim_shouts", T("Gritos das vítimas", "Victim cries"), "VictimShouts")
     options[#options + 1] = { id = "debug_log", name = T("Log do diretor de eventos", "Event director log"), kind = "bool",
         get = function() return (tonumber(CONFIG.Debug) or 0) >= 1 end,
         set = function(v) CONFIG.Debug = (v == true) and 1 or 0 end }

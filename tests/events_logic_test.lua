@@ -303,6 +303,12 @@ do
     local seen, dup = {}, false
     for _, p in ipairs(list) do if seen[p] then dup = true end; seen[p] = true end
     check("lista de pré-carga sem repetição e pequena (<= 80)", not dup and #list > 0 and #list <= 80, #list)
+    -- choro por gênero: cada beat só cabe nas vozes do próprio gênero
+    check("choro masculino na pré-carga", seen[L.voicePath(VL, "wi_crying_m", "vo_town_male_1", "010")] == true)
+    check("choro feminino na pré-carga", seen[L.voicePath(VL, "wi_crying_f", "vo_town_female_1", "010")] == true)
+    check("choro masculino só para voz masculina", VL.Beats.civ_cry_m.voices[1] == "civ_male" and #VL.Beats.civ_cry_m.voices == 1)
+    check("choro feminino só para voz feminina", VL.Beats.civ_cry_f.voices[1] == "civ_female" and #VL.Beats.civ_cry_f.voices == 1)
+    check("grito de pânico com 3 takes (variação na repetição)", #VL.Beats.civ_panic.takes == 3)
     eq("escopeta = voz de brute", L.voiceGroupFor("shotgunner"), "brute")
     eq("pistoleiro = voz de inimigo", L.voiceGroupFor("pistolero"), "enemy")
     eq("civil mulher = voz feminina", L.voiceGroupFor("civ_female"), "civ_female")
