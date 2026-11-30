@@ -202,6 +202,15 @@ local CONFIG = {
             spawn = { X = -186504, Y = -40708, Z = 12615, Yaw = 24 },
             promptRadius = 1200, storeRadius = 2500,
         },
+        {
+            -- San Celeste (a ~330 m da garagem do Enzo): pedido do usuário e medido ao vivo
+            -- (2026-11-29), mesmo critério.
+            id = "san_celeste", name = T("Garagem de San Celeste", "San Celeste Garage"),
+            enabled = true, verified = true,
+            pos = { X = -20140, Y = -29556, Z = 17534 },
+            spawn = { X = -20140, Y = -29556, Z = 17475, Yaw = -180 },
+            promptRadius = 1200, storeRadius = 2500,
+        },
     },
     SPAWN_ACCEPT_RADIUS = 1500,    -- cm: o carro também é aceito perto do ponto de saída (rua)
     PANEL_CLOSE_RADIUS = 3000,     -- cm: o painel fecha se o jogador se afastar
