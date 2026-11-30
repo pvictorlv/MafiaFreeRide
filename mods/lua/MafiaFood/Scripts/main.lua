@@ -64,6 +64,12 @@ local CONFIG = {
     THEFT_CHECK_S = 1.0,            -- cadência da consulta ao roubo de carro com o prompt na tela
     E_DEFER_MS = 200,               -- espera para ver se o saque (MCC) pegou o mesmo E
 
+    -- Qualquer banca de mercado à frente do jogador vira balcão (trace; ver lookStall).
+    LOOK_STALLS = true,
+    LOOK_REACH_M = 2.0,             -- alcance do trace a partir do centro do jogador
+    LOOK_HEIGHTS = { -40, -70 },    -- cm em relação ao centro da cápsula (altura da mesa)
+    LOOK_CACHE_S = 0.4,
+
     -- Álcool: pontos; nível = maior limiar atingido. Queda por minuto de jogo não pausado.
     ALCOHOL_MAX = 10,
     LEVEL_THRESHOLDS = { 1.0, 3.0, 6.0 },
@@ -117,6 +123,8 @@ local CONFIG = {
         { id = "bar_galante", kind = "bar", loc = { X = -46369, Y = 142054 } },
         -- Posição aproximada (inverso da afim do mapa); o jogo já tem o ícone nativo "bar".
         { id = "bar_ginevra", kind = "bar", loc = { X = -57257, Y = 153717 }, nomarker = true },
+        -- Barraca de bebidas da praça de San Celeste (posição lida ao vivo em 2026-11-29).
+        { id = "bar_sanceleste_stand", kind = "bar", loc = { X = -8211, Y = -45461, Z = 16115 } },
     },
     MAX_VENDORS = 64,
 
@@ -182,6 +190,7 @@ function TXT.vendor(id, kind)
     if id == "market_table" then return T("Banca da feira", "Market stall") end
     if id == "bar_galante" then return T("Bar do Galante", "Galante Bar") end
     if id == "bar_ginevra" then return T("Bar Caffè Ginevra", "Bar Caffè Ginevra") end
+    if id == "bar_sanceleste_stand" then return T("Barraca de bebidas", "Drinks stand") end
     if kind == "bar" then return T("Bar", "Bar") end
     if kind == "stall" then return T("Barraca de comida", "Food stall") end
     return T("Mercearia", "Grocery")
@@ -967,6 +976,60 @@ local function nearestVendor(ploc)
     return best
 end
 
+-- Banca à frente do jogador. Os vendedores do mercado usam animações genéricas (mãos na cintura,
+-- braços cruzados), então a classe WISO não acha a maioria. As bancas em si são instâncias de
+-- mesh do ator empacotado BPP_Market_*_Props_C (lido ao vivo em 2026-11-29: trace na altura da
+-- cintura acerta SM_TableSquare_01_Cloth_01_a de BPP_Market_Day_Props_C). Poucos traces curtos,
+-- com resultado em cache por LOOK_CACHE_S; nada de struct lido além do componente atingido.
+local LOOK = { at = nil, v = nil }
+
+local function hitOwnerClass(hit)
+    local comp = nil
+    pcall(function() comp = hit.Component:Get() end)
+    if not valid(comp) then pcall(function() comp = hit.Component end) end
+    if not valid(comp) then return nil end
+    local own = nil
+    pcall(function() own = comp:GetOwner() end)
+    if not valid(own) then return nil end
+    local n = nil
+    pcall(function() n = own:GetClass():GetFName():ToString() end)
+    return n
+end
+
+local function lookStall(pawn, ploc)
+    local t = now()
+    if LOOK.at and t - LOOK.at < CONFIG.LOOK_CACHE_S then return LOOK.v end
+    LOOK.at, LOOK.v = t, nil
+    local lib = nil
+    pcall(function() lib = UEHelpers.GetKismetSystemLibrary() end)
+    if not valid(lib) then return nil end
+    local f = nil
+    pcall(function() f = pawn:GetActorForwardVector() end)
+    if not (f and type(f.X) == "number") then return nil end
+    local reach = CONFIG.LOOK_REACH_M * 100
+    for _, h in ipairs(CONFIG.LOOK_HEIGHTS) do
+        local from = { X = ploc.X, Y = ploc.Y, Z = ploc.Z + h }
+        local to = { X = ploc.X + f.X * reach, Y = ploc.Y + f.Y * reach, Z = ploc.Z + h }
+        local hit = {}
+        local ok, blocked = pcall(function()
+            return lib:LineTraceSingle(pawn, from, to, 0, false, { pawn }, 0, hit, true,
+                { R = 0, G = 0, B = 0, A = 0 }, { R = 0, G = 0, B = 0, A = 0 }, 0)
+        end)
+        if ok and blocked == true then
+            local cls = hitOwnerClass(hit)
+            if cls and cls:lower():find("market", 1, true) then
+                -- Id estável por banca (grade de 4 m), para o prompt não piscar entre traces.
+                local gx, gy = math.floor((ploc.X + f.X * 150) / 400), math.floor((ploc.Y + f.Y * 150) / 400)
+                LOOK.v = { id = string.format("look_%d_%d", gx, gy), kind = "stall", auto = true,
+                    loc = { X = ploc.X, Y = ploc.Y, Z = ploc.Z }, name = T("Barraca", "Stall"), look = true }
+                return LOOK.v
+            end
+            return nil -- acertou outra coisa primeiro (parede, NPC): não é banca
+        end
+    end
+    return nil
+end
+
 local function theftWantsE(pawn)
     local ct = rawget(_G, "CARTHEFT")
     if type(ct) == "table" and type(ct.findNearestVehicle) == "function" then
@@ -1002,6 +1065,7 @@ local function eligibleVendor(pawn, skipTheft)
     local ok, ploc = pcall(function() return pawn:K2_GetActorLocation() end)
     if not (ok and ploc) then return nil, "posição" end
     local v = nearestVendor(ploc)
+    if not v and CONFIG.LOOK_STALLS then v = lookStall(pawn, ploc) end
     if not v then return nil, "longe" end
     local hp = readHealth(pawn)
     if hp and hp <= 0 then return nil, "morto" end

@@ -186,3 +186,19 @@ Descoberta endurecida (`DISC.reachable`):
 - `DISCOVER_GROUND_M = 1.5`: trace de 1 m acima do ponto até 1,5 m abaixo precisa achar chão.
   O ponto recusado vai para o log uma vez (`barraca recusada (...)`).
 Não verificado ao vivo (o jogo caiu antes do reload; ver map-markers.md).
+
+## 2026-11-29 — qualquer banca de mercado vira balcão (trace)
+
+Problema relatado: no mercado, só um ou outro vendedor abria o balcão. Causa: a descoberta casa
+pelo nome da classe WISO, e a maioria dos vendedores usa animações genéricas
+(`BP_WISOHandsOnWaistFem_C`, `BP_WISOStandArmsCrossed_v1_C`...). Lido ao vivo (canal z): um
+`LineTraceSingle` na altura da cintura (centro da cápsula -40 cm) à frente do jogador acerta
+`InstancedStaticMesh179` (`SM_TableSquare_01_Cloth_01_a`) cujo dono é `BPP_Market_Day_Props_C`,
+o ator empacotado com as bancas do mercado.
+
+`lookStall`: quando nenhum ponto do ini está no raio, até 2 traces curtos (2 m, alturas -40/-70 cm)
+com resultado em cache por 0,4 s; se o dono do componente atingido tem "market" no nome da classe,
+o jogador está de frente para uma banca e o E abre o cardápio `stall`. Id por grade de 4 m.
+Configuração: `LOOK_STALLS`, `LOOK_REACH_M`, `LOOK_HEIGHTS`, `LOOK_CACHE_S`.
+Verificado: o trace e o dono da banca (acima); recarga sem erro. Não verificado: o prompt na tela
+de frente para uma banca (o jogador já tinha saído do mercado).
